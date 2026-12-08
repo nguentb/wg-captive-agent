@@ -8,6 +8,7 @@ AUTO_SELECT_FAMILY="$(node -p 'require("node:net").getDefaultAutoSelectFamily() 
 [[ "$AUTO_SELECT_FAMILY" == "true" ]] || { echo "Node.js autoSelectFamily must be true; current value is ${AUTO_SELECT_FAMILY}." >&2; exit 1; }
 node --check web/wg-captive-admin.js
 node --check web/relay-config.js
+node --check web/backup-upload.js
 node --check web/reality-config.js
 bash -n bin/wg-captive-reality
 node --check web/amnezia-config.js
@@ -75,6 +76,7 @@ install -d -m 0755 /var/backups/wg-captive
 install -d -m 0755 /var/lib/wg-captive-agent
 install -m 0755 web/wg-captive-admin.js /usr/local/lib/wg-captive-agent/wg-captive-admin.js
 install -m 0644 web/relay-config.js /usr/local/lib/wg-captive-agent/relay-config.js
+install -m 0644 web/backup-upload.js /usr/local/lib/wg-captive-agent/backup-upload.js
 install -m 0644 web/reality-config.js /usr/local/lib/wg-captive-agent/reality-config.js
 install -m 0644 web/amnezia-config.js /usr/local/lib/wg-captive-agent/amnezia-config.js
 install -m 0644 web/relay-probe.js /usr/local/lib/wg-captive-agent/relay-probe.js

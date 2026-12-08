@@ -1,5 +1,31 @@
 # wg-captive-agent
 
+## Gui Backup Qua Portal
+
+Khi node khong truy cap duoc Telegram, co the gui file qua server portal da co:
+`node -> HTTPS portal -> Telegram`. Can update ca agent va portal; khong can
+cai them agent tren portal hay doi default route/tunnel.
+
+Tren portal, cau hinh bot token/chat ID theo
+[huong dan portal](https://github.com/nguentb/wg-captive-portal#backup-tu-node-qua-portal-den-telegram).
+Portal tiep tuc dung danh sach node va API token trong `/admin` de xac thuc.
+
+Trong Settings cua node:
+
+- Giu `Portal URL` la domain HTTPS cua portal.
+- Dat `Server name` dung ten da dang ky tren portal.
+- Chon `Backup delivery = Via portal server`.
+- Dien `Portal node API token`: token API cua node da dang ky tren portal.
+- Bat `Send backup to Telegram`, roi `Backup now` hoac bat lich auto backup.
+
+Khong can bot token/chat ID tren node khi chon portal. Bo trong o token upload
+khi Save de giu token cu. Node khong tra token upload da luu ve giao dien.
+`Backup queued on portal` la portal da nhan file, khong phai Telegram da nhan.
+Portal giu hang doi tren dia va thu lai khi Telegram loi. Upload loi thi node giu
+file local va hien loi; khong fallback sang Telegram truc tiep.
+Gioi han moi file 40 MiB. Che do `Direct to Telegram` cu van duoc giu mac dinh.
+HTTPS bao ve duong truyen; file backup van chua khoa va khong duoc ma hoa dau cuoi.
+
 Captive firewall agent cho cac WireGuard/wg-easy server, kem web admin de quan ly router bi khoa. Portal nap tien cua khach hang la repo/web rieng; repo nay chi dieu khien captive mechanism tren tung WireGuard server.
 
 ## Tinh nang

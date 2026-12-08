@@ -30,6 +30,10 @@ async function main() {
       const config = JSON.parse(text);
       assert.equal(config.BLOCKED_DEST_IPS, "203.0.113.10");
       assert.equal(config.BLOCKED_DEST_ENABLED, "0");
+      assert.equal(config.BACKUP_DELIVERY, "portal");
+      assert.equal(config.BACKUP_PORTAL_TOKEN, "node-api-token-123456");
+      delete config.BACKUP_PORTAL_TOKEN;
+      config.BACKUP_PORTAL_TOKEN_SET = true;
       return res.end(JSON.stringify({ ok: true, config, result: { ok: true } }));
     }
     if (req.url === "/api/v1/relay") return res.end(JSON.stringify({ config: {}, relay }));
@@ -150,6 +154,11 @@ async function main() {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.evaluate(() => document.querySelector('[data-tab="settings"]').click());
+    assert.equal(await page.locator("#BACKUP_DELIVERY").inputValue(), "direct");
+    await page.locator("#BACKUP_DELIVERY").selectOption("portal");
+    assert.equal(await page.locator("#TELEGRAM_BOT_TOKEN").isVisible(), false);
+    assert.equal(await page.locator("#BACKUP_PORTAL_TOKEN").isVisible(), true);
+    await page.locator("#BACKUP_PORTAL_TOKEN").fill("node-api-token-123456");
     const blockToggle = page.locator("#BLOCKED_DEST_ENABLED");
     const blockList = page.locator("#BLOCKED_DEST_IPS");
     assert(await blockList.isDisabled());
@@ -160,6 +169,12 @@ async function main() {
     await page.waitForFunction(() => document.querySelector("#toast").textContent === "Settings saved");
     assert(await blockList.isDisabled());
     assert.equal(await blockList.inputValue(), "203.0.113.10");
+    assert.equal(await page.locator("#BACKUP_PORTAL_TOKEN").inputValue(), "");
+    assert.equal(await page.locator("#BACKUP_DELIVERY").inputValue(), "portal");
+    await page.screenshot({ path: path.resolve(".artifacts/backup-settings-desktop.png"), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: path.resolve(".artifacts/backup-settings-mobile.png"), fullPage: true });
     assert.deepEqual(errors, []);
     console.log("Relay UI: desktop/mobile and manual protocol switching passed");
   } finally {

@@ -12,7 +12,7 @@ const { relayProtocol } = require("../web/relay-config");
 
 const wg = "[Interface]\nPrivateKey = test\nAddress = 10.9.0.2/24\n[Peer]\nPublicKey = test\nAllowedIPs = 0.0.0.0/0\nEndpoint = exit.example.com:51820\n";
 
-function adminFixture(directory) {
+function adminFixture(directory, options = {}) {
   const sourceFile = path.resolve(__dirname, "../web/wg-captive-admin.js");
   const localRequire = createRequire(sourceFile);
   const dbPath = path.join(directory, "state.db");
@@ -52,12 +52,12 @@ function adminFixture(directory) {
   };
   const source = fs.readFileSync(sourceFile, "utf8").split('\nif (process.env.CAPTIVE_REDIRECT_ONLY === "1")')[0];
   const context = {
-    require(name) { return name === "child_process" ? childProcess : localRequire(name); },
+    require(name) { return name === "child_process" ? childProcess : name === "./backup-upload" && options.uploadBackup ? { uploadBackup: options.uploadBackup } : localRequire(name); },
     process: { env: { CONFIG_FILE: configFile, AGENT_BIN: agentBin } },
     console, Buffer, URL, URLSearchParams, setTimeout, clearTimeout, setInterval,
   };
   vm.createContext(context);
-  vm.runInContext(source + "\nthis.fixture = { initDb, loadConfig, dbRelayFull, relayStatus, importRelayConf, runRelayAction, queueRelayOperation, createBackup, restoreBackup, appPage, clientJs };", context);
+  vm.runInContext(source + "\nthis.fixture = { initDb, loadConfig, publicConfig, dbRelayFull, relayStatus, importRelayConf, runRelayAction, queueRelayOperation, createBackup, restoreBackup, appPage, clientJs };", context);
   return { api: context.fixture, commands, setStatus(value) { agentStatus = value; }, wgPath, dbPath };
 }
 
