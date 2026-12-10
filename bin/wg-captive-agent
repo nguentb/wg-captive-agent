@@ -425,11 +425,14 @@ iptables -X WG_RELAY 2>/dev/null || true
 
 relay_route_on() {
   [[ "$RELAY_PROTOCOL" == wireguard || "$RELAY_PROTOCOL" == amneziawg || "$RELAY_PROTOCOL" == reality ]] || die "selected transport is no longer supported; run the installer to migrate"
-  local allow_start="${1:-yes}" route_guard=""
+  local allow_start="${1:-yes}" route_guard="" relay_return=""
   local relay_nat="iptables -t nat -A POSTROUTING -s '$RELAY_CLIENT_SUBNET' -o '$RELAY_EXIT_IF' -j MASQUERADE"
   if [[ "$RELAY_PROTOCOL" == reality ]]; then
     route_guard="ip route add prohibit default metric 32760 table '$RELAY_ROUTE_TABLE'"
     relay_nat=""
+    # The TUN stack injects SYN-ACK and replies back into the namespace.
+    # Do not rely on wg-easy or the FORWARD policy to allow that return path.
+    relay_return="iptables -A WG_RELAY -i '$RELAY_EXIT_IF' -o '$WG_INTERFACE' -d '$RELAY_CLIENT_SUBNET' -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
   fi
   db_write_relay_conf
   [[ -f "$RELAY_EXIT_CONF" ]] || die "import relay exit config before enabling route"
@@ -462,6 +465,7 @@ iptables -N WG_RELAY 2>/dev/null || true
 iptables -F WG_RELAY
 iptables -C FORWARD -j WG_RELAY 2>/dev/null || iptables -A FORWARD -j WG_RELAY
 iptables -A WG_RELAY -s '$RELAY_CLIENT_SUBNET' -o '$RELAY_EXIT_IF' -j ACCEPT
+$relay_return
 ip route add default dev '$RELAY_EXIT_IF' table '$RELAY_ROUTE_TABLE'
 $route_guard
 $relay_nat
@@ -524,7 +528,15 @@ relay_reapply() {
   # Re-check intent under relay.lock: a queued reconnect must not undo a manual stop.
   [[ ( "$RELAY_PROTOCOL" == amneziawg || "$RELAY_PROTOCOL" == reality ) && -f "$RELAY_ROUTE_FLAG" ]] || return 0
   relay_tunnel_ready || return 75
-  relay_route_on no
+  local result=0
+  relay_route_on no || result=$?
+  # The supervisor must be able to retry a failed apply, not mistake it for
+  # a manual Route-off. This command holds relay.lock throughout the change.
+  if [[ "$result" != 0 && "$RELAY_PROTOCOL" == reality ]]; then
+    touch "$RELAY_ROUTE_FLAG"
+    db_set_relay_enabled 1
+  fi
+  return "$result"
 }
 
 relay_select() {

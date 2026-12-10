@@ -4,8 +4,12 @@ CONFIG_FILE="${CONFIG_FILE:-/etc/wg-captive-agent.env}"
 [[ ! -f "$CONFIG_FILE" ]] || source "$CONFIG_FILE"
 STATE_DB="${STATE_DB:-/etc/wg-captive-agent.db}"
 XRAY_BIN="${XRAY_BIN:-/usr/local/bin/xray}"
-helper=/usr/local/lib/wg-captive-agent/reality-config.js
-runtime=/run/wg-captive-reality/client.json
+helper="${XRAY_CONFIG_HELPER:-/usr/local/lib/wg-captive-agent/reality-config.js}"
+runtime_dir="${XRAY_RUNTIME_DIR:-/run/wg-captive-reality}"
+runtime="$runtime_dir/client.json"
+startup_timeout="${XRAY_STARTUP_TIMEOUT:-30}"
+[[ "$startup_timeout" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid Xray startup timeout' >&2; exit 1; }
+[[ -x "$XRAY_BIN" ]] || { echo "Xray core missing or not executable: $XRAY_BIN" >&2; exit 1; }
 [[ "$(sqlite3 "$STATE_DB" 'SELECT protocol FROM relay_config WHERE id=1')" == reality ]] || exit 1
 conf="$(sqlite3 "$STATE_DB" 'SELECT reality_conf_path FROM relay_config WHERE id=1')"
 endpoint="$(node "$helper" endpoint "$conf")"
@@ -13,10 +17,11 @@ endpoint="$(node "$helper" endpoint "$conf")"
 if [[ "$endpoint" == *:* ]]; then
   address="$endpoint"
 else
-  address="$(getent ahostsv4 "$endpoint" | awk 'NR==1 {print $1}')"
+  address="$(getent ahostsv4 "$endpoint" | awk 'NR==1 {print $1}')" || { echo 'Cannot resolve Xray endpoint on host' >&2; exit 1; }
 fi
 [[ -n "$address" ]] || { echo 'Cannot resolve Xray endpoint' >&2; exit 1; }
 umask 077
+install -d -m 0700 "$runtime_dir"
 node "$helper" runtime "$conf" "$address" > "$runtime"
 prefix=()
 pid=""
@@ -25,6 +30,12 @@ if [[ -n "${WG_EASY_CONTAINER:-}" && "$WG_EASY_CONTAINER" != host ]]; then
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 1
   prefix=(nsenter -t "$pid" -n)
 fi
+"$XRAY_BIN" version
+if ! "${prefix[@]}" "$XRAY_BIN" run -test -config "$runtime"; then
+  echo 'Xray rejected the generated config; check core compatibility and the error above' >&2
+  exit 1
+fi
+echo "Xray starting; waiting up to ${startup_timeout}s for xray-exit"
 "${prefix[@]}" "$XRAY_BIN" run -config "$runtime" &
 child=$!
 sleep_pid=""
@@ -37,6 +48,7 @@ trap cleanup EXIT
 trap 'exit 0' TERM INT
 restored=0
 seen_tun=0
+started_at=$SECONDS
 route_flag="${RELAY_ROUTE_FLAG:-/etc/wg-captive-relay.enabled}"
 while kill -0 "$child" 2>/dev/null; do
   if [[ -n "$pid" ]]; then
@@ -45,8 +57,15 @@ while kill -0 "$child" 2>/dev/null; do
   if "${prefix[@]}" ip link show dev xray-exit up | grep -q .; then
     seen_tun=1
     if [[ "$restored" == 0 && -f "$route_flag" ]] &&
-        "${AGENT_BIN:-/usr/local/sbin/wg-captive-agent}" relay-reapply; then restored=1; fi
+        "${AGENT_BIN:-/usr/local/sbin/wg-captive-agent}" relay-reapply; then
+      restored=1
+      echo 'Xray relay route applied'
+    fi
   elif [[ "$seen_tun" == 1 ]]; then
+    echo 'Xray TUN disappeared; restarting core' >&2
+    exit 1
+  elif (( SECONDS - started_at >= startup_timeout )); then
+    echo 'Xray core is running but xray-exit did not become UP; inspect TUN support and /dev/net/tun permissions' >&2
     exit 1
   fi
   sleep 3 &
@@ -54,4 +73,5 @@ while kill -0 "$child" 2>/dev/null; do
   wait "$sleep_pid" || true
   sleep_pid=""
 done
+echo 'Xray core exited before service stop; check the core error above' >&2
 exit 1

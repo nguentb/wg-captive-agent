@@ -19,7 +19,7 @@ function normalizeRealityConfig(input) {
       if (!supported.has(key) || q.getAll(key).length !== 1) throw new Error("Unsupported or duplicate VLESS parameter");
     }
     if (url.password || (url.pathname && url.pathname !== "/") || q.get("security") !== "reality" ||
-        !["tcp","raw"].includes(q.get("type") || "tcp") || q.get("flow") !== "xtls-rprx-vision" ||
+        !["tcp","raw"].includes(q.get("type") || "tcp") || !["xtls-rprx-vision", "xtls-rprx-vision-udp443"].includes(q.get("flow")) ||
         (q.get("encryption") || "none") !== "none" || (q.get("headerType") || "none") !== "none") {
       throw new Error("Use a VLESS RAW/TCP + REALITY + Vision profile");
     }
@@ -55,7 +55,8 @@ function runtime(input, address) {
       { tag: "probe", protocol: "socks", listen: "127.0.0.1", port: 51824, settings: { udp: false } }
     ],
     outbounds: [{ protocol: "vless", tag: "exit", settings: { vnext: [{ address, port: p.port,
-      users: [{ id: p.uuid, encryption: "none", flow: "xtls-rprx-vision" }] }] },
+      // Relay full client traffic, including QUIC; plain Vision blocks UDP/443.
+      users: [{ id: p.uuid, encryption: "none", flow: "xtls-rprx-vision-udp443" }] }] },
       streamSettings: { network: "raw", security: "reality", realitySettings: {
         serverName: p.sni, fingerprint: p.fingerprint, password: p.publicKey, shortId: p.shortId, spiderX: p.spiderX
       } } }]

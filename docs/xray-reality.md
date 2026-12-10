@@ -66,13 +66,55 @@ leave it there; a second process cannot bind the same address and TCP port.
 4. Enable **Route** and test real client traffic: public IPv4, TCP and UDP,
    permitted DNS bypass, disabled clients and blocked destinations.
    Do not assume that ICMP or IPv6 egress is covered by this IPv4 relay policy.
-   Standard [Vision flow](https://xtls.github.io/en/config/outbounds/vless.html#flow)
-   intercepts UDP 443; test non-QUIC UDP separately.
+   The managed client uses
+   [Vision's UDP/443-enabled flow](https://xtls.github.io/en/config/outbounds/vless.html#flow)
+   (`xtls-rprx-vision-udp443`) to forward QUIC as well as other UDP. Xray removes
+   that client-only suffix on the wire; the exit keeps its normal Vision flow.
+   Test TCP, QUIC and non-QUIC UDP separately; a successful SOCKS TCP probe does
+   not prove that these forwarded paths work.
 5. Keep the previous profile available for rollback. To switch back, turn off
    Xray Route and Tunnel first.
 
 The existing mark-based IPv4 routing remains in the agent; Xray uses no
 MASQUERADE on the TUN. Once applied, the Xray route table has a prohibit
 fallback to prevent marked traffic from escaping to main if the TUN drops.
+The relay chain explicitly permits established/related replies from the TUN
+to the client subnet through the configured WireGuard interface. TCP must
+not depend on the namespace's FORWARD policy being ACCEPT.
 The service restarts failed processes. The TCP egress test is on demand,
 not an automatic endpoint failover or the WG/AWG watchdog.
+
+The supervisor logs the installed core version and validates the generated
+configuration with that core before launching it. If the TUN does not become
+UP within 30 seconds, startup fails instead of waiting indefinitely. A
+failed route reapply preserves the requested Route state so the supervisor
+can retry on the next three-second pass. Manual Route-off is still respected.
+
+For troubleshooting on the relay, capture these after starting Tunnel:
+
+```sh
+sudo /usr/local/bin/xray version
+sudo journalctl -u wg-captive-reality -n 100 --no-pager
+sudo wg-captive-agent relay-status
+```
+
+Do not share the profile URL, UUID, runtime JSON or private keys. A core
+configuration error, missing TUN, failed SOCKS egress, and failed forwarded
+client traffic are different failure stages; a local test alone cannot
+confirm the live relay-to-exit connection.
+
+## Isolated Linux TCP Regression Test
+
+`tests/reality-tcp-netns.test.sh` creates three temporary namespaces and checks
+an actual TCP handshake and a 1 MiB HTTP response. It can exercise either a
+direct TUN outbound or the full local VLESS REALITY path with a private test
+TLS target. No public exit credentials are used.
+
+Generate a fixture with
+`node tests/reality-netns-config.js /tmp/xray-lab.json reality`, then run the
+namespace test as root with `XRAY_BIN`, `XRAY_TEST_CONFIG=/tmp/xray-lab.json`,
+`XRAY_TEST_MODE=reality`, `TEST_OPENSSL_BIN`, `XRAY_TEST_AGENT_RULES=1`, and
+`TEST_FORWARD_DROP=1`. The test requires Linux iproute2, iptables/ipset,
+BusyBox HTTP/wget, Bash, OpenSSL and an Xray core supporting native TUN.
+The optional loader variables support a portable test toolchain.
+The test changes only its own namespaces and removes them on exit.

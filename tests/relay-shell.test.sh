@@ -98,7 +98,13 @@ service_active=1
 relay_route_on >/dev/null
 grep -qF "ip route add default dev 'xray-exit'" "$log"
 grep -qF "ip route add prohibit default metric 32760" "$log"
+grep -qF -- "-i 'xray-exit' -o '$WG_INTERFACE' -d '$RELAY_CLIENT_SUBNET' -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT" "$log"
 if grep -qF -- "-A POSTROUTING -s '$RELAY_CLIENT_SUBNET' -o 'xray-exit' -j MASQUERADE" "$log"; then echo "Xray TUN must not be masqueraded" >&2; exit 1; fi
+fail_apply=1
+if relay_reapply > "$test_dir/xray-failed-route.log" 2>&1; then echo 'Xray accepted a failed route apply' >&2; exit 1; fi
+[[ -f "$RELAY_ROUTE_FLAG" ]] || { echo 'Xray lost requested route after a transient apply failure' >&2; exit 1; }
+fail_apply=0
+relay_reapply >/dev/null
 relay_route_off >/dev/null
 relay_tunnel_down >/dev/null
 grep -qF "systemctl stop wg-captive-reality.service" "$log"

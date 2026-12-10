@@ -17,16 +17,19 @@ const link = `vless://${profile.uuid}@${profile.address}:8443?type=tcp&security=
 
 test("Xray profile link and form produce only managed TUN and REALITY options", () => {
   assert.deepEqual(JSON.parse(normalizeRealityConfig(link)), profile);
+  assert.deepEqual(JSON.parse(normalizeRealityConfig(link.replace("flow=xtls-rprx-vision", "flow=xtls-rprx-vision-udp443"))), profile);
   const config = runtime(JSON.stringify(profile), "203.0.113.9");
   assert.deepEqual(config.inbounds[0].settings, { name: "xray-exit", mtu: 1420 });
   assert.equal(config.inbounds[1].listen, "127.0.0.1");
   const outbound = config.outbounds[0];
   assert.equal(outbound.settings.vnext[0].address, "203.0.113.9");
+  assert.equal(outbound.settings.vnext[0].users[0].flow, "xtls-rprx-vision-udp443");
   assert.equal(outbound.streamSettings.realitySettings.serverName, profile.sni);
   assert.equal(outbound.streamSettings.realitySettings.password, profile.publicKey);
   assert.throws(() => runtime(link, "unresolved.example.com"));
   for (const invalid of [
     link + "&sid=34", link + "&allowInsecure=1", link.replace("type=tcp", "type=xhttp"),
+    link.replace("flow=xtls-rprx-vision", "flow=unsupported"),
     link.replace("security=reality", "security=none"), link.replace("sid=1234", "sid=123"),
     JSON.stringify({ ...profile, inbounds: [] }), JSON.stringify({ ...profile, port: 0 })
   ]) assert.throws(() => normalizeRealityConfig(invalid));
