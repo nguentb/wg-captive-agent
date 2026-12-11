@@ -16,8 +16,7 @@ net_exec() {
   case "$*" in
     'ip -o -4 addr show dev awg-exit') echo '9: awg-exit inet 10.42.0.2/32 scope global awg-exit' ;;
     'ip -4 route show table 201') [[ "$foreign" == 0 ]] || echo 'default via 10.0.0.1 dev eth0' ;;
-    'timeout 3 ping '*) return 1 ;;
-    'timeout 3 node '*) [[ "$tcp_ok" == 1 ]] ;;
+    'timeout -k 1 6 node '*) if [[ "$tcp_ok" == 1 ]]; then return 0; else return 1; fi ;;
   esac
   return 0
 }
@@ -25,10 +24,12 @@ watchdog_probe
 grep -qF 'ip -4 route add prohibit default table 201' "$log"
 grep -qF 'ip -4 route add 1.1.1.1/32 dev awg-exit src 10.42.0.2 table 201' "$log"
 grep -qF 'ip -4 rule add priority 1999 from 10.42.0.2/32 lookup 201' "$log"
-grep -qF 'timeout 3 ping -4 -n -I 10.42.0.2 -c 1 -W 2 1.1.1.1' "$log"
-grep -qF '1.1.1.1 10.42.0.2' "$log"
+grep -qF -- '--parallel 10.42.0.2 5000 1.1.1.1 8.8.8.8 9.9.9.9' "$log"
 grep -qF 'ip -4 rule del priority 1999 from 10.42.0.2/32 lookup 201' "$log"
 grep -qF 'ip -4 route flush table 201' "$log"
+tcp_ok=0
+if watchdog_probe; then echo 'failed parallel batch marked healthy' >&2; exit 1; fi
+tcp_ok=1
 before="$(wc -l < "$log")"
 # No ownership marker means a genuinely foreign table, not interrupted probe cleanup.
 rm -f "$PROBE_OWNER"

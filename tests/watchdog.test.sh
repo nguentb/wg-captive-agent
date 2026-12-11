@@ -70,22 +70,20 @@ RELAY_PROTOCOL=openvpn
 watchdog_tick
 grep -q 'watchdog_state: idle' "$RELAY_HEALTH_FILE"
 
-# Actual probe orchestration must fan out, stop on success, and always clean up.
+# Actual orchestration delegates one parallel batch and always cleans up.
 eval "$original_probe"
 watchdog_probe_setup() { echo setup >> "$log"; }
 watchdog_cleanup() { echo cleanup >> "$log"; }
-watchdog_probe_target() { echo "target $1" >> "$log"; [[ "$1" == 8.8.8.8 ]]; }
+probe_source=10.42.0.2
+parallel_result=0
+net_exec() { echo "parallel $*" >> "$log"; return "$parallel_result"; }
 watchdog_probe
-grep -q 'target 1.1.1.1' "$log"
-grep -q 'target 8.8.8.8' "$log"
-if grep -q 'target 9.9.9.9' "$log"; then echo 'probing continued after success' >&2; exit 1; fi
-watchdog_probe_target() { echo "target $1" >> "$log"; return 1; }
+grep -q -- '--parallel 10.42.0.2 5000 1.1.1.1 8.8.8.8 9.9.9.9' "$log"
+parallel_result=1
 if watchdog_probe; then echo 'all failing targets marked healthy' >&2; exit 1; fi
-grep -q 'target 9.9.9.9' "$log"
 [[ "$(grep -c '^cleanup$' "$log")" == 2 ]]
-secondary_before="$(grep -c '^target 8.8.8.8$' "$log")"
 if watchdog_probe 1; then echo 'failed reconnect probe marked healthy' >&2; exit 1; fi
-[[ "$(grep -c '^target 8.8.8.8$' "$log")" == "$secondary_before" ]]
+[[ "$(grep -c -- '--parallel 10.42.0.2 5000 1.1.1.1 8.8.8.8 9.9.9.9' "$log")" == 3 ]]
 [[ "$(grep -c '^cleanup$' "$log")" == 3 ]]
 
 # Recovery must re-check operator intent under the agent's lock.
@@ -104,4 +102,21 @@ relay_recover 'enabled:wireguard:4:6'
 grep -q '^down$' "$log"
 grep -q '^up$' "$log"
 grep -q '^route$' "$log"
+
+# AWG must actively verify an open historical outage even when RX increases.
+RELAY_PROTOCOL=amneziawg
+echo 'enabled:amneziawg:8:9' > "$RELAY_TUNNEL_FLAG"
+watchdog_history() {
+  if [[ "$1" == sync ]]; then history_pending=1; fi
+  if [[ "$1" == healthy ]]; then history_pending=0; echo history_verified >> "$log"; fi
+}
+parallel_result=0
+rx_value=5000
+watchdog_tick
+before="$(grep -c '^parallel ' "$log")"
+rx_value=9000
+watchdog_tick
+[[ "$(grep -c '^parallel ' "$log")" == "$((before + 1))" ]]
+grep -q 'watchdog_state: healthy_probe' "$RELAY_HEALTH_FILE"
+grep -q '^history_verified$' "$log"
 echo 'Watchdog: RX delta, probes, three failures, repeated recovery, cooldown, stop and generation safety passed'

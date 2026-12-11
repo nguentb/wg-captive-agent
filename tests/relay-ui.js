@@ -16,6 +16,23 @@ async function main() {
   let relay = api.relayStatus(api.loadConfig());
   const profiles = JSON.parse(JSON.stringify(relay.profiles));
   const errors = [];
+  let watchdogHealth = null;
+  let healthRequests = 0;
+  let historyData = null;
+  const health = () => watchdogHealth && relay.tunnel_up ? { ...watchdogHealth, protocol: relay.protocol } : { protocol: relay.protocol, available: false, enabled: false };
+  const history = () => historyData?.protocol === relay.protocol ? historyData : { protocol: relay.protocol, available: false, supported: relay.protocol !== 'reality' };
+  const snapshot = () => ({ ...relay, runtime: api.relayRuntime(relay.status), health: health(), history: history() });
+  if (preview) {
+    const now = Math.floor(Date.now() / 1000);
+    relay.tunnel_up = relay.tunnel_running = relay.route_enabled = true;
+    relay.status = "relay_protocol: wireguard\nrelay_exit_if: wg-exit\nrelay_client_subnet: 10.8.0.0/24\ntunnel: UP\nroute: ENABLED\n  endpoint: 203.0.113.9:51820\n  latest handshake: 12 seconds ago\n  transfer: 3 MiB received, 1 MiB sent\n";
+    watchdogHealth = { available: true, enabled: true, state: "healthy_retry", failures: 0, reconnects: 2, last_check: now, last_restart: now - 20, stale: false };
+    historyData = { protocol: 'wireguard', available: true, tracking_since: now - 3 * 86400, last_seen: now, observed_at: now, outages: 3, auto_recovered: 2, ongoing: 0, downtime_seconds: 201, recent: [
+      { id: 3, started_at: now - 1800, closed_at: now - 1720, outcome: 'auto_recovered', attempts: 2 },
+      { id: 2, started_at: now - 7200, closed_at: now - 7140, outcome: 'interrupted', attempts: 1 },
+      { id: 1, started_at: now - 12000, closed_at: now - 11939, outcome: 'auto_recovered', attempts: 4 }
+    ] };
+  }
   const server = http.createServer(async (req, res) => {
     if (req.url === "/") {
       res.setHeader("Content-Type", "text/html");
@@ -23,7 +40,7 @@ async function main() {
       return res.end(preview ? html.replace("</body>", '<script>document.querySelector(\'[data-tab="relay"]\').click()</script></body>') : html);
     }
     res.setHeader("Content-Type", "application/json");
-    if (req.url === "/api/v1/state") return res.end(JSON.stringify({ config: {}, clients: [], relay }));
+    if (req.url === "/api/v1/state") return res.end(JSON.stringify({ config: {}, clients: [], relay: snapshot() }));
     if (req.url === "/api/v1/settings") {
       let text = "";
       for await (const chunk of req) text += chunk;
@@ -36,7 +53,9 @@ async function main() {
       config.BACKUP_PORTAL_TOKEN_SET = true;
       return res.end(JSON.stringify({ ok: true, config, result: { ok: true } }));
     }
-    if (req.url === "/api/v1/relay") return res.end(JSON.stringify({ config: {}, relay }));
+    if (req.url === "/api/v1/relay") return res.end(JSON.stringify({ config: {}, relay: snapshot() }));
+    if (req.url === "/api/v1/relay/health") { healthRequests++; return res.end(JSON.stringify({ ok: true, health: health(), history: history() })); }
+    if (req.url.endsWith("/logs")) return res.end(JSON.stringify({ ok: true, logs: "Fixture runtime log line" }));
     if (req.url === "/api/v1/relay/reality/profile") {
       let text = "";
       for await (const chunk of req) text += chunk;
@@ -44,7 +63,7 @@ async function main() {
       const saved = await api.importRelayConf(api.loadConfig(), body.link || JSON.stringify(body.profile), "reality");
       profiles.reality = saved.profiles.reality;
       relay.profiles = profiles;
-      return res.end(JSON.stringify({ ok: true, relay }));
+      return res.end(JSON.stringify({ ok: true, relay: snapshot() }));
     }
     if (req.url === "/api/v1/relay/action") {
       let text = "";
@@ -75,14 +94,15 @@ async function main() {
         relay.imported = profiles[relay.protocol].imported = false;
         relay.exit_config = profiles[relay.protocol].exit_config = "";
       }
+      relay.tunnel_running = relay.tunnel_up;
       relay.status = `relay_protocol: ${relay.protocol}\ntunnel: ${relay.tunnel_up ? "UP" : "DOWN"}\nroute: ${relay.route_enabled ? "ENABLED" : "DISABLED"}`;
-      return res.end(JSON.stringify({ config: {}, relay }));
+      return res.end(JSON.stringify({ config: {}, relay: snapshot() }));
     }
     res.end("{}");
   });
   let browser;
   try {
-    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise((resolve) => server.listen(preview ? Number(process.env.RELAY_PREVIEW_PORT || 0) : 0, "127.0.0.1", resolve));
     if (preview) {
       console.log(`Relay preview: http://127.0.0.1:${server.address().port}`);
       await new Promise((resolve) => { process.once("SIGINT", resolve); process.once("SIGTERM", resolve); });
@@ -128,6 +148,86 @@ async function main() {
     await page.screenshot({ path: path.resolve(".artifacts/relay-mobile.png"), fullPage: true, animations: "disabled" });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.setViewportSize({ width: 1440, height: 1000 });
+
+    // The active status updates on every recovery without a Refresh click.
+    await page.getByRole("tab", { name: "WireGuard UDP" }).click();
+    await page.getByRole("button", { name: "Use this tunnel" }).click();
+    await page.waitForFunction(() => document.querySelector("#relaySelectBtn").textContent === "Selected");
+    relay.tunnel_up = relay.tunnel_running = relay.route_enabled = true;
+    relay.status = "relay_protocol: wireguard\nrelay_exit_if: wg-exit\nrelay_client_subnet: 10.8.0.0/24\ntunnel: UP\nroute: ENABLED\n  endpoint: 203.0.113.9:51820\n  latest handshake: 12 seconds ago\n  transfer: 3 MiB received, 1 MiB sent\n";
+    const checked = Math.floor(Date.now() / 1000);
+    watchdogHealth = { protocol: "wireguard", available: true, enabled: true, state: "healthy_probe", failures: 0, reconnects: 0, last_check: checked, last_restart: 0, stale: false };
+    historyData = { protocol: 'wireguard', available: true, tracking_since: checked - 86400, last_seen: checked, observed_at: checked, outages: 1, auto_recovered: 0, ongoing: 1, downtime_seconds: 20, recent: [
+      { id: 1, started_at: checked - 20, closed_at: null, outcome: 'open', attempts: 0 }
+    ] };
+    await page.locator("#relayRefreshBtn").click();
+    await page.waitForFunction(() => document.querySelector("#relayHealthCard").textContent.includes("Connection verified"));
+    assert.equal(await page.locator("#relayStatusDetails").evaluate(el => el.open), false);
+    assert.equal(await page.locator("#relayHealthCard time").count(), 1);
+    assert.equal((await page.locator("#relayHealthCard").textContent()).includes(String(checked)), false);
+    assert.equal(await page.locator('#relayHistorySummary dt:has-text("Confirmed outages") + dd').textContent(), '1');
+    await page.locator('#relayHistoryDetails summary').click();
+    await page.locator("#relayStatusDetails summary").click();
+    watchdogHealth = { ...watchdogHealth, state: "reconnecting", failures: 3, reconnects: 1, last_restart: checked + 1 };
+    await page.waitForFunction(() => document.querySelector("#relayHealthCard strong").textContent === "Reconnecting");
+    assert.equal(await page.locator("#relayStatusDetails").evaluate(el => el.open), true);
+    watchdogHealth = { ...watchdogHealth, state: "checking", reconnects: 2, last_restart: checked + 6 };
+    await page.waitForFunction(() => document.querySelector("#relayHealthCard").textContent.includes("Checking connection") && [...document.querySelectorAll("#relayHealthCard dt")].some(dt => dt.textContent === "Recovery attempts" && dt.nextElementSibling.textContent === "2"));
+    watchdogHealth = { ...watchdogHealth, state: "healthy_retry", failures: 0 };
+    historyData = { ...historyData, auto_recovered: 1, ongoing: 0, recent: [
+      { ...historyData.recent[0], closed_at: checked + 6, outcome: 'auto_recovered', attempts: 2 }
+    ] };
+    await page.waitForFunction(() => document.querySelector("#relayHealthCard").textContent.includes("Connection restored"));
+    await page.waitForFunction(() => document.querySelector('#relayHistorySummary').textContent.includes('Auto-recovered') && [...document.querySelectorAll('#relayHistorySummary dt')].some(dt => dt.textContent === 'Auto-recovered' && dt.nextElementSibling.textContent === '1'));
+    assert.equal(await page.locator('#relayHistoryDetails').evaluate(el => el.open), true);
+    assert.ok((await page.locator('#relayHistoryEvents').textContent()).includes('Auto-recovered'));
+    await page.locator("#relayStatusDetails summary").click();
+    await page.locator("#relayRuntimeCard").screenshot({ path: path.resolve(".artifacts/relay-status-desktop.png") });
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.screenshot({ path: path.resolve(".artifacts/relay-status-mobile-" + width + ".png"), fullPage: true });
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+
+    watchdogHealth = { ...watchdogHealth, stale: true };
+    await page.waitForFunction(() => document.querySelector("#relayHealthCard").textContent.includes("Checks overdue"));
+    watchdogHealth = { ...watchdogHealth, stale: false };
+    await page.route("**/api/v1/relay/health", route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ ok: false, error: "Temporary test failure" }) }));
+    await page.waitForFunction(() => document.querySelector("#relayHealthCard").textContent.includes("Updates unavailable"));
+    await page.unroute("**/api/v1/relay/health");
+    await page.waitForFunction(() => document.querySelector("#relayHealthCard").textContent.includes("Connection restored"));
+
+    // A stale in-flight poll must not undo a manual stop.
+    let held;
+    await page.route("**/api/v1/relay/health", async route => { held = route; });
+    for (let n = 0; n < 60 && !held; n++) await page.waitForTimeout(100);
+    assert.ok(held);
+    const stale = { ...watchdogHealth };
+    await page.locator("label:has(#RELAY_MASTER)").click();
+    await page.waitForFunction(() => !document.querySelector("#RELAY_TUNNEL").checked);
+    await held.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, health: stale }) });
+    await page.unroute("**/api/v1/relay/health");
+    await page.waitForTimeout(150);
+    assert.equal((await page.locator("#relayHealthCard").textContent()).includes("Connection restored"), false);
+    assert.equal(await page.locator("#RELAY_TUNNEL").isChecked(), false);
+
+    await page.getByRole("tab", { name: "AmneziaWG UDP" }).click();
+    await page.getByRole("button", { name: "Use this tunnel" }).click();
+    await page.waitForFunction(() => document.querySelector("#relaySelectBtn").textContent === "Selected");
+    await page.locator("#relayLogsBtn").click();
+    await page.waitForFunction(() => document.querySelector("#relayRuntimeLogs").textContent.includes("Fixture runtime"));
+    await page.waitForTimeout(2200);
+    assert.equal(await page.locator("#relayLogsDetails").evaluate(el => el.open), true);
+    assert.ok((await page.locator("#relayRuntimeLogs").textContent()).includes("Fixture runtime"));
+    await page.evaluate(() => document.querySelector('[data-tab="settings"]').click());
+    await page.waitForTimeout(200);
+    const requestsBefore = healthRequests;
+    await page.waitForTimeout(2200);
+    assert.equal(healthRequests, requestsBefore);
+    await page.evaluate(() => document.querySelector('[data-tab="relay"]').click());
+
     await page.getByRole("tab", { name: "Xray REALITY" }).click();
     assert.equal(await page.locator("#relayFilePanel").isVisible(), false);
     await page.getByLabel("Profile input").selectOption("link");

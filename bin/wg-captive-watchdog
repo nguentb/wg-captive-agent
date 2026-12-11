@@ -6,6 +6,9 @@ WATCHDOG_DIR="${RELAY_WATCHDOG_DIR:-/run/wg-captive-agent}"
 WATCHDOG_STATE="$WATCHDOG_DIR/watchdog.state"
 PROBE_OWNER="$WATCHDOG_DIR/probe.owner"
 PROBE_HELPER="${RELAY_PROBE_HELPER:-/usr/local/lib/wg-captive-agent/relay-probe.js}"
+HISTORY_HELPER="${RELAY_HISTORY_HELPER:-/usr/local/lib/wg-captive-agent/relay-history.js}"
+history_error=0
+history_pending=0
 PROBE_TABLE=201
 PROBE_PRIORITY=1999
 PROBE_ROUTE_PROTOCOL=186
@@ -66,24 +69,16 @@ watchdog_probe_setup() {
   net_exec ip -4 rule add priority "$PROBE_PRIORITY" from "$probe_source/32" lookup "$PROBE_TABLE" || return 2
 }
 
-watchdog_probe_target() {
-  local target="$1"
-  net_exec timeout 3 ping -4 -n -I "$probe_source" -c 1 -W 2 "$target" >/dev/null 2>&1 && return 0
-  # TCP fallback avoids declaring an ICMP-only filter to be a dead tunnel.
-  net_exec timeout 3 node "$PROBE_HELPER" "$target" "$probe_source" >/dev/null 2>&1
-}
-
 watchdog_probe() {
-  local recovering="${1:-0}" result=0 target
+  local result=0
   watchdog_probe_setup || result=$?
   if [[ "$result" != 0 ]]; then watchdog_cleanup; return "$result"; fi
-  for target in "${PROBE_TARGETS[@]}"; do
-    if watchdog_probe_target "$target"; then watchdog_cleanup; return 0; fi
-    # Once the outage is confirmed, only check the primary target for recovery.
-    [[ "$recovering" != 1 ]] || break
-  done
+  # One shared 5s deadline for all ICMP/TCP attempts. The outer timeout is
+  # only a fail-safe for a wedged helper, including its ping children.
+  result=0
+  net_exec timeout -k 1 6 node "$PROBE_HELPER" --parallel "$probe_source" 5000 "${PROBE_TARGETS[@]}" >/dev/null 2>&1 || result=$?
   watchdog_cleanup
-  return 1
+  [[ "$result" == 0 ]]
 }
 
 watchdog_retry_current() {
@@ -92,6 +87,17 @@ watchdog_retry_current() {
   if [[ -n "${NETNS_PID:-}" ]]; then
     current_pid="$(timeout 4 docker inspect -f '{{.State.Pid}}' "$WG_EASY_CONTAINER" 2>/dev/null)" || return 1
     [[ "$current_pid" == "$NETNS_PID" ]] || return 1
+  fi
+}
+
+watchdog_history() {
+  local pending
+  if [[ ! -f "$STATE_DB" || ! -f "$HISTORY_HELPER" ]]; then history_error=1; return 0; fi
+  if pending="$(timeout 4 node "$HISTORY_HELPER" "$STATE_DB" "$1" "$RELAY_PROTOCOL" "$intent" "$now")" && [[ "$pending" =~ ^[01]$ ]]; then
+    history_error=0
+    history_pending="$pending"
+  else
+    history_error=1
   fi
 }
 
@@ -112,15 +118,19 @@ watchdog_wireguard_monitor() {
     if [[ "$recovering" == 1 ]]; then
       now="$(date +%s)"
       last_restart="$now"
+      reconnects=$(( ${reconnects:-0} + 1 ))
+      watchdog_history attempt
       watchdog_save reconnecting
       echo 'relay_watchdog: reconnecting WireGuard after confirmed probe failures'
       # Each call holds relay.lock only during the reconnect and rechecks intent.
-      timeout 20 "$AGENT_BIN" relay-recover "$intent" || true
+      if timeout 20 "$AGENT_BIN" relay-recover "$intent"; then watchdog_history attempt_ok; fi
       reconnected=1
       watchdog_retry_current || return 3
     fi
     # Probe immediately after reconnect. Do not infer Internet health from
     # an UP interface, a fresh handshake or growing encrypted byte counters.
+    now="$(date +%s)"
+    watchdog_save checking
     result=0
     watchdog_probe 0 || result=$?
     watchdog_retry_current || return 3
@@ -128,6 +138,7 @@ watchdog_wireguard_monitor() {
     rx="$(watchdog_rx)" || rx=-1
     [[ "$result" != 2 ]] || return 2
     if [[ "$result" == 0 ]]; then
+      watchdog_history healthy
       failures=0; recovering=0
       if [[ "$reconnected" == 1 ]]; then watchdog_save healthy_retry;
       else watchdog_save healthy_probe; fi
@@ -138,23 +149,24 @@ watchdog_wireguard_monitor() {
     watchdog_save "$([[ "$recovering" == 1 ]] && echo recovering || echo suspect)"
     # The third failure triggers the first reconnect immediately. Subsequent
     # failed reconnect/probe rounds wait five seconds without holding relay.lock.
-    if [[ "$recovering" == 1 && "$was_recovering" == 0 ]]; then continue; fi
+    if [[ "$recovering" == 1 && "$was_recovering" == 0 ]]; then reconnects=0; watchdog_history open; continue; fi
     watchdog_wireguard_wait || return 3
   done
 }
 
 watchdog_save() {
   local status="$1"
-  (umask 077; printf '%s %s %s %s %s %s\n' "$identity" "$rx" "$failures" "$recovering" "$next_restart" "$last_restart" > "$WATCHDOG_STATE.tmp")
+  (umask 077; printf '%s %s %s %s %s %s %s\n' "$identity" "$rx" "$failures" "$recovering" "$next_restart" "$last_restart" "${reconnects:-0}" > "$WATCHDOG_STATE.tmp")
   mv -f "$WATCHDOG_STATE.tmp" "$WATCHDOG_STATE"
-  (umask 077; printf 'watchdog_state: %s\nwatchdog_failures: %s\nwatchdog_last_check: %s\nwatchdog_last_restart: %s\n' "$status" "$failures" "$now" "$last_restart" > "$RELAY_HEALTH_FILE.tmp")
+  (umask 077; printf 'watchdog_state: %s\nwatchdog_failures: %s\nwatchdog_last_check: %s\nwatchdog_last_restart: %s\nwatchdog_reconnects: %s\nwatchdog_protocol: %s\nwatchdog_generation: %s\nwatchdog_history_error: %s\n' "$status" "$failures" "$now" "$last_restart" "${reconnects:-0}" "$RELAY_PROTOCOL" "$intent" "$history_error" > "$RELAY_HEALTH_FILE.tmp")
   mv -f "$RELAY_HEALTH_FILE.tmp" "$RELAY_HEALTH_FILE"
 }
 
 watchdog_tick() {
-  local intent="" old_identity="" previous_rx=-1 failures=0 recovering=0 next_restart=0 last_restart=0 rx=-1 identity="idle" now result=0
+  local intent="" old_identity="" previous_rx=-1 failures=0 recovering=0 next_restart=0 last_restart=0 reconnects=0 rx=-1 identity="idle" now result=0
   now="$(date +%s)"
   [[ ! -f "$RELAY_TUNNEL_FLAG" ]] || intent="$(cat "$RELAY_TUNNEL_FLAG")"
+  watchdog_history sync
   if [[ "$RELAY_PROTOCOL" != wireguard && "$RELAY_PROTOCOL" != amneziawg ]] || [[ "$intent" != "enabled:$RELAY_PROTOCOL:"* ]]; then
     watchdog_save idle
     return
@@ -162,13 +174,14 @@ watchdog_tick() {
   resolve_netns
   identity="$intent:${NETNS_PID:-host}"
   if [[ -f "$WATCHDOG_STATE" ]]; then
-    read -r old_identity previous_rx failures recovering next_restart last_restart < "$WATCHDOG_STATE" || true
+    read -r old_identity previous_rx failures recovering next_restart last_restart reconnects < "$WATCHDOG_STATE" || true
+    reconnects="${reconnects:-0}"
   fi
-  if [[ ! "$previous_rx" =~ ^-?[0-9]+$ || ! "$failures" =~ ^[0-9]+$ || ! "$recovering" =~ ^[01]$ || ! "$next_restart" =~ ^[0-9]+$ || ! "$last_restart" =~ ^[0-9]+$ ]]; then
+  if [[ ! "$previous_rx" =~ ^-?[0-9]+$ || ! "$failures" =~ ^[0-9]+$ || ! "$recovering" =~ ^[01]$ || ! "$next_restart" =~ ^[0-9]+$ || ! "$last_restart" =~ ^[0-9]+$ || ! "$reconnects" =~ ^[0-9]+$ ]]; then
     old_identity=""
   fi
   if [[ "$old_identity" != "$identity" ]]; then
-    previous_rx=-1; failures=0; recovering=0; next_restart=0; last_restart=0
+    previous_rx=-1; failures=0; recovering=0; next_restart=0; last_restart=0; reconnects=0
   fi
   if [[ "$RELAY_PROTOCOL" == wireguard ]]; then
     result=0
@@ -176,19 +189,20 @@ watchdog_tick() {
     now="$(date +%s)"
     case "$result" in
       2) watchdog_save probe_setup_error ;;
-      3) watchdog_save retry_cancelled ;;
+      3) watchdog_history interrupt; watchdog_save retry_cancelled ;;
     esac
     return
   fi
   rx="$(watchdog_rx)" || rx=-1
   # First sample is probed too: a historical nonzero counter is not current health.
-  if [[ "$previous_rx" != -1 && "$rx" -gt "$previous_rx" ]]; then
+  if [[ "$previous_rx" != -1 && "$rx" -gt "$previous_rx" && "$history_pending" != 1 ]]; then
     failures=0; recovering=0; next_restart=0
     watchdog_save healthy_rx
     return
   fi
   watchdog_probe "$recovering" || result=$?
   if [[ "$result" == 0 ]]; then
+    watchdog_history healthy
     rx="$(watchdog_rx)" || rx=-1
     failures=0; recovering=0; next_restart=0
     watchdog_save healthy_probe
@@ -206,12 +220,15 @@ watchdog_tick() {
     return
   fi
   failures=$((failures + 1))
-  if [[ "$failures" -ge 3 ]]; then recovering=1; fi
+  if [[ "$failures" -ge 3 ]]; then recovering=1; watchdog_history open; fi
   if [[ "$recovering" == 1 && "$now" -ge "$next_restart" ]]; then
     # Agent revalidates this generation under relay.lock, including a concurrent manual stop.
     next_restart=$((now + WATCHDOG_COOLDOWN))
     last_restart="$now"
+    reconnects=$((reconnects + 1))
+    watchdog_history attempt
     if timeout 20 "$AGENT_BIN" relay-recover "$intent"; then
+      watchdog_history attempt_ok
       watchdog_save recovering
     else
       watchdog_save restart_deferred

@@ -27,9 +27,10 @@ function adminFixture(directory, options = {}) {
   oldDb.close();
   let agentStatus = "tunnel: DOWN\nroute: DISABLED\n";
   const commands = [];
+  let statusReads = 0;
   const childProcess = {
     execFileSync(command, args) {
-      if (command === agentBin) return agentStatus;
+      if (command === agentBin) { statusReads++; return agentStatus; }
       if (command !== "sqlite3") throw new Error("Unsupported fixture command: " + command);
       if (args[0] === "-version") return "3.45.0";
       const json = args[0] === "-json";
@@ -57,8 +58,8 @@ function adminFixture(directory, options = {}) {
     console, Buffer, URL, URLSearchParams, setTimeout, clearTimeout, setInterval,
   };
   vm.createContext(context);
-  vm.runInContext(source + "\nthis.fixture = { initDb, loadConfig, publicConfig, dbRelayFull, relayStatus, importRelayConf, runRelayAction, queueRelayOperation, createBackup, restoreBackup, appPage, clientJs };", context);
-  return { api: context.fixture, commands, setStatus(value) { agentStatus = value; }, wgPath, dbPath };
+  vm.runInContext(source + "\nthis.fixture = { initDb, loadConfig, publicConfig, dbRelayFull, relayStatus, relayRuntime, readWatchdogHealth, relayHistorySummary, handleApi, importRelayConf, runRelayAction, queueRelayOperation, createBackup, restoreBackup, appPage, clientJs };", context);
+  return { api: context.fixture, commands, statusReads: () => statusReads, setStatus(value) { agentStatus = value; }, wgPath, dbPath };
 }
 
 // Export the fixture for the optional Playwright check, without starting the admin server.

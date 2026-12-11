@@ -15,6 +15,8 @@ identity="$intent:1234"
 now=1000; rx=100; failures=0; recovering=0; next_restart=0; last_restart=0
 log="$test_dir/log"
 clock_file="$test_dir/clock"
+history_log="$test_dir/history"
+watchdog_history() { echo "$1" >> "$history_log"; }
 date() { cat "$clock_file"; }
 watchdog_rx() { echo "$rx_value"; }
 timeout() {
@@ -45,6 +47,7 @@ reset_case() {
   echo "$intent" > "$RELAY_TUNNEL_FLAG"
   echo 1000 > "$clock_file"
   : > "$log"
+  : > "$history_log"
   probe_count=0; success_at=99; cancel_at=99; rx_value=100; rx_step=0
   container_pid=1234; cancel_sleep=0; cancel_probe=0; replace_probe=0; setup_error=0
   cancel_recover=0; recover_error=0
@@ -88,9 +91,16 @@ reset_case
 success_at=11
 expect_result 0
 [[ "$(grep -c '^recover ' "$log")" == 8 ]]
+grep -q '^watchdog_reconnects: 8$' "$RELAY_HEALTH_FILE"
+grep -q '^watchdog_protocol: wireguard$' "$RELAY_HEALTH_FILE"
+grep -q "^watchdog_generation: $intent$" "$RELAY_HEALTH_FILE"
 grep -q '^recover 1015$' "$log"
 grep -q '^probe 5 1015$' "$log"
 grep -q '^probe 11 1045$' "$log"
+[[ "$(grep -c '^open$' "$history_log")" == 1 ]]
+[[ "$(grep -c '^attempt$' "$history_log")" == 8 ]]
+[[ "$(grep -c '^attempt_ok$' "$history_log")" == 8 ]]
+[[ "$(grep -c '^healthy$' "$history_log")" == 1 ]]
 
 # Keepalive/data counters cannot override failed end-to-end probes.
 reset_case
@@ -154,6 +164,7 @@ reset_case
 cancel_at=5
 watchdog_tick
 grep -q 'watchdog_state: retry_cancelled' "$RELAY_HEALTH_FILE"
+grep -q '^interrupt$' "$history_log"
 [[ "$(grep -c '^recover ' "$log")" == 2 ]]
 
 reset_case

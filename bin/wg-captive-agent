@@ -611,7 +611,7 @@ relay_status() {
     echo "reality_service: $(systemctl is-active wg-captive-reality.service 2>/dev/null || true)"
   fi
   if [[ "$RELAY_PROTOCOL" != reality && -f "$RELAY_HEALTH_FILE" ]]; then
-    grep -E '^watchdog_(state|failures|last_check|last_restart):' "$RELAY_HEALTH_FILE" || true
+    grep -E '^watchdog_(state|failures|last_check|last_restart|reconnects):' "$RELAY_HEALTH_FILE" || true
   fi
   if [[ "$RELAY_PROTOCOL" == amneziawg ]]; then
     echo "amneziawg_service: $(systemctl is-active wg-captive-amneziawg.service 2>/dev/null || true)"

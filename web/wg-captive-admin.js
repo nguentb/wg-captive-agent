@@ -12,6 +12,7 @@ const dns = require("dns").promises;
 const { relayProtocol, normalizeAmneziaConfig } = require("./relay-config");
 const { normalizeRealityConfig } = require("./reality-config");
 const { uploadBackup } = require("./backup-upload");
+const relayHistory = require("./relay-history");
 
 const CONFIG_FILE = process.env.CONFIG_FILE || "/etc/wg-captive-agent.env";
 const HOST = process.env.ADMIN_HOST || "0.0.0.0";
@@ -156,6 +157,7 @@ CREATE TABLE IF NOT EXISTS relay_config (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT OR IGNORE INTO relay_config(id) VALUES(1);
+${relayHistory.schema}
 `);
   ensureDbColumn(config, "client_state", "expired_at", "TEXT");
   ensureDbColumn(config, "client_state", "source_order", "INTEGER NOT NULL DEFAULT 999999");
@@ -876,6 +878,56 @@ function dbSetRelayExitConfig(config, file, content, protocol = "wireguard") {
   return true;
 }
 
+function relayStatusFields(text) {
+  const fields = {};
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const match = line.match(/^\s*([a-z_]+):\s*(.*)$/);
+    if (match) fields[match[1]] = match[2].trim();
+  }
+  return fields;
+}
+
+function relayRuntime(status) {
+  const fields = relayStatusFields(status);
+  const detail = label => String(status || "").match(new RegExp(`^\\s*${label}:\\s*(.+)$`, "m"))?.[1] || "";
+  return { interface: fields.relay_exit_if || fields.interface || "", client_subnet: fields.relay_client_subnet || "",
+    endpoint: detail("endpoint"), handshake: detail("latest handshake"), transfer: detail("transfer") };
+}
+
+function readWatchdogHealth(config) {
+  const observed_at = Math.floor(Date.now() / 1000);
+  let intent = "", fields = {};
+  try { intent = fs.readFileSync(config.RELAY_TUNNEL_FLAG || process.env.RELAY_TUNNEL_FLAG || "/etc/wg-captive-relay-tunnel.state", "utf8").trim(); } catch {}
+  try { fields = relayStatusFields(fs.readFileSync(config.RELAY_HEALTH_FILE || process.env.RELAY_HEALTH_FILE || "/run/wg-captive-agent/relay-health", "utf8")); } catch {}
+  const protocol = intent.split(":")[1] || "";
+  const enabled = intent.startsWith(`enabled:${protocol}:`);
+  const integer = key => /^\d+$/.test(fields[key] || "") && Number.isSafeInteger(Number(fields[key])) ? Number(fields[key]) : 0;
+  const last_check = integer("watchdog_last_check");
+  const available = enabled && ["wireguard", "amneziawg"].includes(protocol) &&
+    fields.watchdog_generation === intent && fields.watchdog_protocol === protocol &&
+    /^[a-z_]{1,40}$/.test(fields.watchdog_state || "") && last_check > 0;
+  return { protocol, enabled, available, observed_at,
+    state: available ? fields.watchdog_state : "unknown",
+    failures: available ? integer("watchdog_failures") : 0,
+    reconnects: available ? integer("watchdog_reconnects") : 0,
+    last_check: available ? last_check : 0,
+    last_restart: available ? integer("watchdog_last_restart") : 0,
+    history_error: available && fields.watchdog_history_error === "1",
+    stale: available && (observed_at - last_check > 120 || last_check > observed_at + 30) };
+}
+
+function relayHistorySummary(config, protocol = config.RELAY_PROTOCOL || "wireguard") {
+  const now = Math.floor(Date.now() / 1000);
+  if (!["wireguard", "amneziawg"].includes(protocol)) return { available: false, supported: false };
+  try {
+    const row = sqliteRows(config, relayHistory.summarySql(protocol, now))[0];
+    return { available: Boolean(row?.tracking_since), supported: true, protocol, window_start: now - 86400,
+      observed_at: now, tracking_since: row?.tracking_since || 0, last_seen: row?.last_seen || 0,
+      outages: Number(row?.outages || 0), auto_recovered: Number(row?.auto_recovered || 0), ongoing: Number(row?.ongoing || 0),
+      downtime_seconds: Number(row?.downtime_seconds || 0), recent: JSON.parse(row?.recent || "[]") };
+  } catch { return { available: false, supported: true, error: true, protocol }; }
+}
+
 function relayStatus(config) {
   const relay = dbRelayFull(config);
   const protocol = relayProtocol(relay?.protocol || "wireguard");
@@ -904,7 +956,8 @@ function relayStatus(config) {
   const tunnelUp = /^tunnel:\s*UP/im.test(status);
   const routeEnabled = /^route:\s*ENABLED/im.test(status);
   const tunnelRunning = tunnelUp || /^(?:amneziawg|reality)_service:\s*(active|activating|deactivating)\b/im.test(status);
-  return { ...profiles[protocol], protocol, profiles, enabled: routeEnabled, route_enabled: routeEnabled, route_requested: /^route_requested:\s*yes/im.test(status), tunnel_up: tunnelUp, tunnel_running: tunnelRunning, status };
+  return { ...profiles[protocol], protocol, profiles, enabled: routeEnabled, route_enabled: routeEnabled, route_requested: /^route_requested:\s*yes/im.test(status), tunnel_up: tunnelUp, tunnel_running: tunnelRunning, status,
+    runtime: relayRuntime(status), health: readWatchdogHealth(config), history: relayHistorySummary(config, protocol) };
 }
 
 function runRelayAction(action, protocol) {
@@ -1054,7 +1107,44 @@ function relayPanel() {
   <div class="reality-toolbar"><button id="realityEdit" type="button" class="ghost" aria-controls="realityFields">Edit profile</button><button id="realitySave" type="submit" class="primary">Save profile</button><button id="realityDelete" type="button" class="ghost danger">Delete profile</button></div>
 </form>
 <div class="relay-ops"><div class="relay-op-row"><div><strong>Tunnel</strong><span id="relayTunnelLabel"></span></div><div class="relay-op-actions"><button class="ghost relay-action" data-action="relay-restart">Restart</button><label class="switch relay-switch" title="Toggle tunnel"><input type="checkbox" id="RELAY_TUNNEL"><span class="slider"></span></label></div></div><div class="relay-op-row"><div><strong>Route</strong></div><label class="switch relay-switch" title="Toggle route"><input type="checkbox" id="RELAY_ROUTE"><span class="slider"></span></label></div></div>
-<div class="relay-status-grid"><div class="relay-card" id="relayRawConfig"><h2>Exit config</h2><div id="relayConfigCard" class="relay-kv"></div></div><div class="relay-card"><h2 id="relayStatusHeading">Active tunnel status</h2><div id="realityTestBar" class="reality-toolbar hidden"><button type="button" id="realityTest" class="ghost compact">Test TCP egress</button><output id="realityTestResult" aria-live="polite"></output></div><button type="button" id="relayRefreshBtn" class="ghost compact">Refresh</button><button type="button" id="relayLogsBtn" class="ghost compact">AmneziaWG logs</button><div id="relayHealthCard" class="relay-kv"></div></div></div></section>`;
+<style>
+.relay-import{min-width:0;width:100%}.relay-import input[type=file]{width:100%;min-width:0}
+.relay-status-grid>.relay-card{min-width:0;border-radius:8px;box-shadow:none}
+.relay-status-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.relay-status-head h2{margin:0;line-height:1.3;font-size:15px}
+#relayRefreshBtn{display:grid;place-items:center;width:34px;height:34px;flex:0 0 34px;padding:0;border-radius:6px;font-size:22px;line-height:1}
+.relay-health-banner{padding:4px 0 14px;border-bottom:1px solid var(--line);margin-bottom:14px}
+.relay-health-banner small{display:block;color:var(--muted);font-size:12px;margin-bottom:5px}
+.relay-health-banner strong{display:flex;align-items:center;gap:9px;font-size:18px;line-height:1.35;overflow-wrap:anywhere}
+.relay-health-banner strong:before{content:'';width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:currentColor}
+.relay-health-banner.good strong{color:#55dfa0}.relay-health-banner.warn strong{color:#f5c86b}.relay-health-banner.bad strong{color:#ff8585}.relay-health-banner.neutral strong{color:#b4c2d4}
+.relay-health-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 12px;margin:0 0 16px}
+.relay-health-metrics div{min-width:0}.relay-health-metrics dt,.relay-runtime-kv dt{color:var(--muted);font-size:12px;font-weight:500}
+.relay-health-metrics dd{margin:5px 0 0;font-size:14px;font-weight:700;line-height:1.4;overflow-wrap:anywhere;min-height:20px}
+.relay-runtime-kv{margin:0;display:grid;gap:0}.relay-runtime-kv>div{display:grid;grid-template-columns:100px minmax(0,1fr);gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.relay-runtime-kv dd{margin:0;font-size:12px;line-height:1.5;overflow-wrap:anywhere}.relay-runtime-kv time{font-variant-numeric:tabular-nums}
+.relay-status-sync{font-size:11px;color:var(--muted);margin:12px 0;min-height:16px}.relay-status-sync.warn{color:#f5c86b}
+.relay-status-details{border-top:1px solid var(--line);padding-top:12px;margin-top:12px;min-width:0}.relay-status-details summary{cursor:pointer;color:var(--muted);font-size:12px;font-weight:600;padding:3px 0}
+.relay-status-details .relay-status-pre{border-radius:6px;margin-top:10px;font-size:11px;max-height:280px}
+#relayLogsBtn{font-size:12px;border-radius:6px;margin-top:12px}#realityTestBar{margin-bottom:12px}
+.relay-history{border-top:1px solid var(--line);padding-top:16px;margin-top:12px}
+.relay-history h3{font-size:13px;margin:0 0 14px}.relay-history .relay-health-metrics dd{font-size:20px;font-variant-numeric:tabular-nums}
+.relay-history .relay-health-metrics dd.warn{color:#f5c86b}.relay-history .relay-health-metrics dd.good{color:#55dfa0}
+.relay-history-note{font-size:11px;line-height:1.5;color:var(--muted);margin:10px 0}.relay-history-note.warn{color:#f5c86b}
+.relay-history-events{list-style:none;margin:10px 0 0;padding:0}.relay-history-events li{padding:10px 0;border-top:1px solid var(--line);font-size:12px;line-height:1.5}
+.relay-history-events .event-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}.relay-history-events small{display:block;color:var(--muted);margin-top:4px}
+@media(max-width:380px){.relay-runtime-kv>div{grid-template-columns:82px minmax(0,1fr)}}
+</style>
+<div class="relay-status-grid"><div class="relay-card" id="relayRawConfig"><h2>Exit config</h2><div id="relayConfigCard" class="relay-kv"></div></div>
+<div class="relay-card" id="relayRuntimeCard">
+  <div class="relay-status-head"><h2 id="relayStatusHeading">Active tunnel status</h2><button type="button" id="relayRefreshBtn" class="ghost compact" title="Refresh tunnel status" aria-label="Refresh tunnel status"><span aria-hidden="true">&#8635;</span></button></div>
+  <div id="realityTestBar" class="reality-toolbar hidden"><button type="button" id="realityTest" class="ghost compact">Test TCP egress</button><output id="realityTestResult" aria-live="polite"></output></div>
+  <div id="relayHealthCard"></div><p id="relayStatusSync" class="relay-status-sync" role="status"></p>
+  <section class="relay-history" aria-label="Connection history"><h3>Last 24 hours</h3><div id="relayHistorySummary"></div><details id="relayHistoryDetails" class="relay-status-details"><summary>Recent incidents</summary><ol id="relayHistoryEvents" class="relay-history-events"></ol></details></section>
+  <details id="relayStatusDetails" class="relay-status-details"><summary>Technical details</summary><pre id="relayStatusRaw" class="relay-status-pre"></pre></details>
+  <button type="button" id="relayLogsBtn" class="ghost compact">AmneziaWG logs</button>
+  <details id="relayLogsDetails" class="relay-status-details" hidden><summary>Runtime logs</summary><pre id="relayRuntimeLogs" class="relay-status-pre"></pre></details>
+</div></div></section>`;
 }
 
 function appPage() {
@@ -1110,12 +1200,61 @@ function renderSettings(){$('BACKUP_PORTAL_TOKEN').value='';$('BACKUP_PORTAL_TOK
 function relayTokenClass(value){const v=String(value||'').toLowerCase();if(/\\b(up|enabled|yes|ok|active|running)\\b/.test(v))return 'good';if(/\\b(down|disabled|no|failed|error|missing|not found)\\b/.test(v))return 'bad';if(/\\b(warn|partial|unknown)\\b/.test(v))return 'warn';return 'neutral'}
 function highlightRelayStatus(text){return escapeHtml(text).replace(/\\b(UP|DOWN|ENABLED|DISABLED|yes|no|OK|FAILED|ERROR|missing|not found|UNKNOWN|WARN|ACTIVE|RUNNING)\\b/g,(token)=>'<span class="status-token '+relayTokenClass(token)+'">'+token+'</span>')}
 function renderRelayConfig(relay){const box=$('relayConfigCard');if(!box)return;const config=String(relay.exit_config||'').trim();if(!config){box.innerHTML='<div class="relay-empty">No imported exit config</div>';return}box.innerHTML='<div class="relay-path">'+escapeHtml(relay.conf_path||'')+'</div><pre class="relay-conf-pre">'+escapeHtml(config)+'</pre>'}
-function renderRelayStatus(relay){const box=$('relayHealthCard');if(!box)return;const status=String(relay.status||'').trim();if(!status){box.innerHTML='<div class="relay-empty">No relay status yet</div>';return}box.innerHTML='<pre class="relay-status-pre">'+highlightRelayStatus(status)+'</pre>'}
+const relayNames={wireguard:'WireGuard UDP',amneziawg:'AmneziaWG UDP',reality:'Xray REALITY'};
+let relayLastUpdate=0,relayLastFull=0,relayPollError=false,relayPollInFlight=false,relayRevision=0;
+function relayTime(value){const number=Number(value);if(!Number.isSafeInteger(number)||number<=0)return 'Not yet';const date=new Date(number*1000);if(!Number.isFinite(date.getTime()))return 'Unknown';return '<time datetime="'+date.toISOString()+'">'+escapeHtml(date.toLocaleString('vi-VN',{hour12:false}))+'</time>'}
+function relayDuration(value){const n=Math.max(0,Math.floor(Number(value)||0)),h=Math.floor(n/3600),m=Math.floor(n%3600/60),s=n%60;return (h?h+'h ':'')+(m?m+'m ':'')+s+'s'}
+function renderRelayHistory(relay){
+  const box=$('relayHistorySummary'),events=$('relayHistoryEvents'),details=$('relayHistoryDetails');if(!box)return;
+  const stats=relay.history||{},protocol=relay.protocol||'wireguard';
+  if(protocol==='reality'||relay.selected===false){box.innerHTML='<p class="relay-history-note">Not monitored</p>';details.hidden=true;return}
+  if(!stats.available||stats.protocol!==protocol){box.innerHTML='<p class="relay-history-note '+(stats.error?'warn':'')+'">'+(stats.error?'History unavailable':'Awaiting monitoring data')+'</p>';details.hidden=true;return}
+  const issue=relay.health?.history_error,overdue=Number(stats.last_seen)>0&&Number(stats.observed_at)-Number(stats.last_seen)>180;
+  box.innerHTML='<dl class="relay-health-metrics"><div><dt>Confirmed outages</dt><dd class="'+(stats.outages?'warn':'')+'">'+escapeHtml(stats.outages)+'</dd></div><div><dt>Auto-recovered</dt><dd class="'+(stats.auto_recovered?'good':'')+'">'+escapeHtml(stats.auto_recovered)+'</dd></div></dl><dl class="relay-runtime-kv"><div><dt>Detected outage time</dt><dd title="From confirmed failure until recovery or monitoring interruption">'+escapeHtml(relayDuration(stats.downtime_seconds))+'</dd></div><div><dt>Still unresolved</dt><dd>'+escapeHtml(stats.ongoing)+'</dd></div></dl><p class="relay-history-note '+(issue||overdue?'warn':'')+'">'+(issue?'History recording failed; counts may be incomplete':overdue?'Monitoring data overdue':'Recording since '+relayTime(stats.tracking_since))+'</p>';
+  const labels={auto_recovered:'Auto-recovered',recovered:'Recovered without reconnect',interrupted:'Monitoring interrupted',open:'Ongoing'};
+  const recent=stats.recent||[];details.hidden=!recent.length;
+  events.innerHTML=recent.map(item=>'<li><div class="event-head"><span>'+relayTime(item.started_at)+'</span><strong>'+escapeHtml(labels[item.outcome]||'Unknown')+'</strong></div><small>'+escapeHtml(relayDuration((item.closed_at||stats.observed_at)-item.started_at))+' / '+escapeHtml(item.attempts)+' recovery attempts</small></li>').join('');
+}
+function relayHealthView(relay){
+  const protocol=relay.protocol||'wireguard',health=relay.health||{};
+  if(relay.selected===false)return {label:'Not selected',tone:'neutral',health:{},available:false};
+  const available=health.available&&health.protocol===protocol;
+  if(relayPollError)return {label:'Updates unavailable',tone:'warn',health,available};
+  if(available&&health.stale)return {label:'Checks overdue',tone:'warn',health,available};
+  const labels={healthy_probe:['Connection verified','good'],healthy_retry:['Connection restored','good'],healthy_rx:['Traffic received','good'],checking:['Checking connection','warn'],suspect:['Connection check failed','warn'],reconnecting:['Reconnecting','warn'],recovering:['Waiting to reconnect','warn'],restart_deferred:['Reconnect delayed','warn'],probe_setup_error:['Probe setup error','bad'],retry_cancelled:['Recovery cancelled','neutral'],idle:['Monitoring paused','neutral']};
+  if(available){const item=labels[health.state]||['Unknown check status','neutral'];return {label:item[0],tone:item[1],health,available}}
+  const label=protocol==='reality'?(relay.tunnel_up?'Tunnel ready':relay.tunnel_running?'Connecting':'Stopped'):(relay.tunnel_up||relay.tunnel_running?'Awaiting connection check':'Stopped');
+  return {label,tone:protocol==='reality'&&relay.tunnel_up?'good':'neutral',health,available:false}
+}
+function renderRelayStatus(relay){
+  const box=$('relayHealthCard');if(!box)return;
+  const protocol=relay.protocol||'wireguard',runtime=relay.runtime||{},view=relayHealthView(relay),health=view.health;
+  const reconnecting=view.available&&['reconnecting','recovering'].includes(health.state);
+  const metric=(label,value)=>'<div><dt>'+label+'</dt><dd>'+escapeHtml(value)+'</dd></div>';
+  const row=(label,value)=>'<div><dt>'+label+'</dt><dd>'+value+'</dd></div>';
+  let html='<div class="relay-health-banner '+view.tone+'"><small>'+escapeHtml(relayNames[protocol]||protocol)+'</small><strong role="status">'+escapeHtml(view.label)+'</strong></div>';
+  html+='<dl class="relay-health-metrics">'+metric('Tunnel',reconnecting?'Reconnecting':relay.tunnel_up?'UP':relay.tunnel_running?'Starting':'DOWN')+metric('Route',relay.route_enabled?'Enabled':relay.route_requested?'Pending':'Disabled');
+  if(protocol!=='reality')html+=metric('Failed checks',view.available?health.failures:'-')+metric('Recovery attempts',view.available?health.reconnects:'-');
+  html+='</dl><dl class="relay-runtime-kv">';
+  if(runtime.interface)html+=row('Interface',escapeHtml(runtime.interface));
+  if(runtime.endpoint)html+=row('Exit endpoint',escapeHtml(runtime.endpoint));
+  if(runtime.client_subnet)html+=row('Client subnet',escapeHtml(runtime.client_subnet));
+  if(protocol!=='reality')html+=row('Last check',view.available?relayTime(health.last_check):'Not yet')+row('Last reconnect',view.available?relayTime(health.last_restart):'Not yet');
+  if(runtime.handshake)html+=row('Handshake',escapeHtml(runtime.handshake));
+  if(runtime.transfer)html+=row('Transfer',escapeHtml(runtime.transfer));
+  html+='</dl>';
+  if(box._relayHtml!==html){box.innerHTML=html;box._relayHtml=html}
+  const raw=$('relayStatusRaw'),status=String(relay.status||'').trim();
+  if(raw&&raw._relayText!==status){const top=raw.scrollTop;raw.innerHTML=highlightRelayStatus(status||'No technical status yet');raw.scrollTop=top;raw._relayText=status}
+  const sync=$('relayStatusSync');sync.textContent=relayPollError?'Last update failed':relayLastUpdate?'Updated '+new Date(relayLastUpdate).toLocaleTimeString('vi-VN',{hour12:false}):'Waiting for status';sync.classList.toggle('warn',relayPollError);
+  renderRelayHistory(relay);
+}
+function renderRelayActiveLabel(relay){const view=relayHealthView(relay);const recovery=view.available&&['checking','suspect','reconnecting','recovering','restart_deferred'].includes(view.health.state);$('relayActiveLabel').textContent=(relayNames[relay.protocol||'wireguard'])+' / '+(relayBusy?'Updating...':recovery?view.label:relay.tunnel_up?(relay.route_enabled?'Routing enabled':'Tunnel ready'):relay.tunnel_running?'Connecting / reconnecting':'Stopped')}
 let relayView='';let relayBusy=false;let realityEditing=false;
 function renderRelay(){
   const busy=relayBusy;
   const relay=state.relay||{};const selected=relay.protocol||'wireguard';const running=relay.tunnel_running||relay.tunnel_up;if(!relayView)relayView=selected;
-  const names={wireguard:'WireGuard UDP',amneziawg:'AmneziaWG UDP',reality:'Xray REALITY'};const profile=relay.profiles?.[relayView]||{};const current=relayView===selected;const name=names[relayView];
+  const names=relayNames;const profile=relay.profiles?.[relayView]||{};const current=relayView===selected;const name=names[relayView];
   const isReality=relayView==='reality';
   $('relayFilePanel').classList.toggle('hidden',isReality);
   $('relayRawConfig').classList.toggle('hidden',isReality);
@@ -1140,7 +1279,7 @@ function renderRelay(){
     if(!current||!relay.tunnel_up)$('realityTestResult').textContent='';
   }
   document.querySelectorAll('[data-relay-protocol]').forEach((btn)=>{const active=btn.dataset.relayProtocol===relayView;btn.classList.toggle('active',active);btn.setAttribute('aria-selected',String(active));btn.disabled=busy});
-  $('relayActiveLabel').textContent=names[selected]+' / '+(relayBusy?'Updating...':(relay.tunnel_up?(relay.route_enabled?'Routing enabled':'Tunnel ready'):(running?'Connecting / reconnecting':'Stopped')));
+  renderRelayActiveLabel(relay);
   $('relayProfileTitle').textContent=name;$('relayProfileState').textContent=(profile.imported?'Config imported':'No config')+' / '+(current?'Selected':'Standby');
   $('relaySelectBtn').disabled=busy||current||running||relay.route_requested||relay.route_enabled;$('relaySelectBtn').textContent=current?'Selected':'Use this tunnel';
   $('relayImportBtn').disabled=busy||(current&&(running||relay.route_enabled));$('relayDeleteConfigBtn').disabled=busy||!current||!profile.imported||running||relay.route_enabled;
@@ -1149,19 +1288,19 @@ function renderRelay(){
   $('RELAY_TUNNEL').checked=current&&!!running;$('RELAY_ROUTE').checked=current&&!!(relay.route_enabled||relay.route_requested);
   for(const id of ['RELAY_TUNNEL','RELAY_ROUTE'])$(id).disabled=busy||!current||!profile.imported;
   document.querySelectorAll('.relay-action').forEach((btn)=>btn.disabled=busy||!current||!profile.imported);
-  $('relayRefreshBtn').disabled=busy;renderRelayConfig(profile);renderRelayStatus(isReality&&!current?{status:'Xray not selected'}:relay)
+  $('relayRefreshBtn').disabled=busy;renderRelayConfig(profile);renderRelayStatus(isReality&&!current?{protocol:'reality',selected:false,status:'Xray not selected'}:relay)
   $('relayLogsBtn').hidden=relayView==='wireguard';$('relayLogsBtn').disabled=busy;
   $('relayLogsBtn').textContent=isReality?'Xray logs':'AmneziaWG logs';
 }
 async function relayRequest(action,protocol=state.relay?.protocol||'wireguard'){
-  if(relayBusy)return;relayBusy=true;renderRelay();
-  try{const data=await api(API_ENDPOINTS.relayAction,{method:'POST',body:JSON.stringify({action,protocol})});state.config=data.config;state.relay=data.relay;return data}
+  if(relayBusy)return;relayRevision++;relayBusy=true;renderRelay();
+  try{const data=await api(API_ENDPOINTS.relayAction,{method:'POST',body:JSON.stringify({action,protocol})});state.config=data.config;state.relay=data.relay;relayLastFull=relayLastUpdate=Date.now();relayPollError=false;return data}
   catch(error){toast(error.message);try{const data=await api(API_BASE+'/relay');state.relay=data.relay}catch{}throw error}
   finally{relayBusy=false;renderRelay()}
 }
 function bindRelaySwitch(id,onAction,offAction,onToast,offToast){$(id).addEventListener('change',async()=>{const checked=$(id).checked;renderRelay();try{await relayRequest(checked?onAction:offAction);toast(checked?onToast:offToast)}catch{}})}
-async function load(){const data=await api(API_ENDPOINTS.state);state=data;renderClients();renderSettings();renderRelay()}
-function activateTab(btn){document.querySelectorAll('.tab').forEach((b)=>b.classList.remove('active'));btn.classList.add('active');for(const name of ['clients','relay','settings'])$(name+'Tab').classList.toggle('hidden',btn.dataset.tab!==name)}
+async function load(){const data=await api(API_ENDPOINTS.state);state=data;relayLastFull=relayLastUpdate=Date.now();renderClients();renderSettings();renderRelay()}
+function activateTab(btn){document.querySelectorAll('.tab').forEach((b)=>b.classList.remove('active'));btn.classList.add('active');for(const name of ['clients','relay','settings'])$(name+'Tab').classList.toggle('hidden',btn.dataset.tab!==name);if(btn.dataset.tab==='relay')refreshRelayStatus(true)}
 document.querySelectorAll('.tab').forEach((btn)=>btn.addEventListener('click',()=>activateTab(btn)));
 document.querySelectorAll('.filter-pill').forEach((btn)=>btn.addEventListener('click',()=>{activeClientFilter=btn.dataset.filter||'all';renderClients()}));
 $('clientList').addEventListener('change',async(e)=>{if(!e.target.matches('input[type="checkbox"]'))return;const input=e.target;const ip=input.dataset.ip;if(pendingToggles[ip]){input.checked=pendingToggles[ip].previousChecked;return}const nextChecked=input.checked;const previousChecked=!nextChecked;const seq=++toggleSeq;pendingToggles[ip]={previousChecked,nextChecked,seq};input.checked=previousChecked;input.disabled=true;const row=input.closest('.client-row');const label=input.closest('.switch');if(label)label.classList.add('is-pending');const status=row&&row.querySelector('.status span');if(status)status.textContent='updating';try{const data=await api(API_ENDPOINTS.clientStatus(ip),{method:'POST',body:JSON.stringify({status:nextChecked?'active':'disabled'})});if(!pendingToggles[ip]||pendingToggles[ip].seq!==seq)return;mergeClientResult(ip,!nextChecked,data.clients);delete pendingToggles[ip];toast(nextChecked?'Client active':'Client disabled');renderClients()}catch(error){if(pendingToggles[ip]&&pendingToggles[ip].seq===seq)delete pendingToggles[ip];toast(error.message);renderClients()}});
@@ -1182,9 +1321,23 @@ bindRelaySwitch('RELAY_ROUTE','relay-on','relay-off','Route enabled','Route disa
 $('relayDeleteConfigBtn').addEventListener('click',async()=>{if(!confirm('Delete this tunnel config?'))return;try{await relayRequest('relay-delete-config');toast('Relay config deleted')}catch{}});
 document.querySelectorAll('[data-relay-protocol]').forEach((btn)=>btn.addEventListener('click',()=>{relayView=btn.dataset.relayProtocol;$('relayConfFile').value='';renderRelay()}));
 $('relaySelectBtn').addEventListener('click',async()=>{try{await relayRequest('relay-select',relayView);toast('Tunnel selected')}catch{}});
-$('relayRefreshBtn').addEventListener('click',async()=>{try{const data=await api(API_BASE+'/relay');state.relay=data.relay;renderRelay()}catch(error){toast(error.message)}});
-$('relayLogsBtn').addEventListener('click',async()=>{try{const data=await api(API_BASE+'/relay/'+relayView+'/logs');$('relayHealthCard').innerHTML='<pre class="relay-status-pre">'+escapeHtml(data.logs||'No logs')+'</pre>'}catch(error){toast(error.message)}});
-let relayConnectPoll=0;setInterval(async()=>{if(relayConnectPoll||relayBusy||$('relayTab').classList.contains('hidden')||!['amneziawg','reality'].includes(state.relay?.protocol)||!state.relay?.tunnel_running||state.relay?.tunnel_up)return;relayConnectPoll=1;try{const data=await api(API_BASE+'/relay');state.relay=data.relay;renderRelay()}catch{}finally{relayConnectPoll=0}},2500);
+async function refreshRelayStatus(full=false,notify=false){
+  if(relayPollInFlight||relayBusy)return;
+  relayPollInFlight=true;const revision=relayRevision,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+  try{
+    const snapshot=full||(state.relay?.protocol==='reality'&&state.relay?.tunnel_running&&!state.relay?.tunnel_up)||Date.now()-relayLastFull>=15000;
+    const data=await api(API_BASE+(snapshot?'/relay':'/relay/health'),{signal:controller.signal});
+    if(revision!==relayRevision||relayBusy)return;
+    if(snapshot){state.relay=data.relay;relayLastFull=Date.now()}else if(data.health){const previous=state.relay.health;state.relay.health=data.health;if(data.history)state.relay.history=data.history;if((data.health.available&&data.health.last_restart!==previous?.last_restart)||(data.health.protocol&&data.health.protocol!==state.relay.protocol))relayLastFull=0}
+    relayLastUpdate=Date.now();relayPollError=false;
+    if(snapshot)renderRelay();else{renderRelayStatus(relayView==='reality'&&state.relay.protocol!=='reality'?{protocol:'reality',selected:false,status:'Xray not selected'}:state.relay);renderRelayActiveLabel(state.relay)}
+  }catch(error){if(revision===relayRevision&&!relayBusy){relayPollError=true;renderRelayStatus(state.relay);if(notify)toast(error.message)}}
+  finally{clearTimeout(timer);relayPollInFlight=false}
+}
+$('relayRefreshBtn').addEventListener('click',()=>refreshRelayStatus(true,true));
+$('relayLogsBtn').addEventListener('click',async()=>{try{const data=await api(API_BASE+'/relay/'+relayView+'/logs');$('relayRuntimeLogs').textContent=data.logs||'No logs';$('relayLogsDetails').hidden=false;$('relayLogsDetails').open=true}catch(error){toast(error.message)}});
+setInterval(()=>{if(document.hidden||$('relayTab').classList.contains('hidden'))return;refreshRelayStatus()},2000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!$('relayTab').classList.contains('hidden'))refreshRelayStatus(true)});
 function renderRealityInput(){
   const link=$('realityMode').value==='link';
   $('realityManual').classList.toggle('hidden',link);
@@ -1250,6 +1403,7 @@ async function handleApi(req, res) {
       token_delete: "DELETE /api/v1/tokens/{id}",
       expiry_check: "POST /api/v1/expiry/check",
       relay_get: "GET /api/v1/relay",
+      relay_health: "GET /api/v1/relay/health",
       relay_action: "POST /api/v1/relay/action { action }",
       relay_import: "POST /api/v1/relay/import multipart relayConf",
       backup: "POST /api/v1/backup",
@@ -1308,6 +1462,7 @@ async function handleApi(req, res) {
     });
   }
   if (req.method === "GET" && pathname === "/api/v1/settings") return sendJson(res, 200, { ok: true, config: publicConfig(config) });
+  if (req.method === "GET" && pathname === "/api/v1/relay/health") return sendJson(res, 200, { ok: true, health: readWatchdogHealth(config), history: relayHistorySummary(config) });
   if (req.method === "GET" && pathname === "/api/v1/relay") return sendJson(res, 200, { ok: true, relay: relayStatus(config), config: publicConfig(config) });
 
   if (req.method === "POST" && (pathname === "/api/v1/sync" || pathname === "/api/sync")) return sendJson(res, 200, { ok: true, result: await queueAgentSync() });

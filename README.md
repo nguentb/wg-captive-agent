@@ -781,15 +781,18 @@ bat tunnel dang tat. Trang thai yeu cau tunnel luu trong
 
 - WireGuard: moi lan kiem tra deu probe duong data, khong suy ra Internet
   hoat dong chi tu interface UP, handshake hay RX counter.
-- Probe `1.1.1.1`, thu ICMP roi TCP443; neu that bai thu `8.8.8.8` va `9.9.9.9`.
-  Bat ky dich nao tra loi la healthy. Neu ca ba that bai, nghi 5 giay roi kiem
+- Probe ping va TCP443 song song toi `1.1.1.1`, `8.8.8.8`, `9.9.9.9`, dung
+  chung deadline 5 giay cho ca 6 phep thu. Bat ky phep thu nao thanh cong la
+  healthy, huy cac phep thu con lai va cho ping child ket thuc truoc khi don
+  route tam. Neu tat ca that bai, nghi 5 giay roi kiem
   tra lai; du 3 lan lien tiep that bai (tinh ca lan dau) thi reconnect ngay.
 - Sau moi reconnect WireGuard, probe ngay, khong cho 1 phut. Neu thanh cong
   thi dung, reset chuoi loi va quay ve lich 60 giay. Neu van that bai thi nghi
   5 giay, reconnect va probe tiep, khong gioi han so lan cho toi khi thanh cong
   hoac nguoi quan tri tat/doi tunnel. Khoang nghi 5 giay tinh tu khi probe ket
   thuc; thoi gian timeout probe va reconnect duoc cong them, khong phai cam ket
-  moi 5 giay theo dong ho. Moi probe ICMP/TCP toi da 6 giay/dich.
+  moi 5 giay theo dong ho. Deadline probe 5 giay khong tinh setup/don route;
+  outer timeout 6 giay (kill sau them 1 giay) chi la fail-safe neu helper bi treo.
 - Kiem tra lai tunnel generation va container PID truoc/sau moi probe/reconnect
   va trong luc nghi. Khong giu relay.lock khi nghi hoac probe; tat tunnel tren
   portal khong bi chan boi vong reconnect. Bao `suspect`, `reconnecting`,
@@ -812,6 +815,41 @@ can cho phep it nhat mot dich. Khong suy ra ket noi tot chi tu handshake cu.
 
 Trang thai hien trong `relay-status`/web/API: `watchdog_state`, `watchdog_failures`,
 `watchdog_last_check`, `watchdog_last_restart` (Unix seconds). Xem log:
+
+Man Relay hien tom tat Tunnel/Route, so lan probe fail, so lan reconnect trong
+dot phuc hoi va thoi gian dia phuong. Trang thai watchdog tu cap nhat moi 2 giay
+khi mo tab Relay; snapshot chi tiet cap nhat dinh ky va khi reconnect thay doi.
+Technical details va runtime logs co the mo rieng, khong bi dong khi cap nhat.
+Endpoint `GET /api/v1/relay/health` can admin cookie/Bearer nhu cac API khac;
+doc health file va thong ke SQLite, khong chay lai toan bo `relay-status`. Snapshot health gan
+voi dung tunnel generation; du lieu qua 120 giay duoc danh dau qua han, khong
+tiep tuc hien trang thai ket noi tot. `watchdog_reconnects` la so lan thu cua
+dot phuc hoi gan nhat, khong phai tong so reconnect trong suot doi server.
+
+### Lich su ket noi 24 gio
+
+Watchdog ghi su co vao `relay_outages` trong SQLite hien co, ke ca khi khong mo
+web. Du lieu khong nam trong `/run`, nen van con sau restart/reboot va di kem
+backup database. Bat dau ghi sau khi cai ban cap nhat; khong phuc dung lich su cu.
+
+- Mot su co bat dau sau 3 lan probe lien tiep that bai, ke ca khong ket noi duoc
+  lan dau khi tunnel duoc yeu cau bat. Nhieu lan reconnect van la mot su co.
+- Chi tinh `Auto-recovered` khi lenh reconnect da thanh cong va probe sau do
+  xac nhan ket noi. Chi interface UP, handshake hay RX tang khong du de tinh.
+- Tat/doi tunnel thu cong danh dau `Monitoring interrupted`, khong tinh thanh
+  cong tu khac phuc. Phuc hoi khi chua reconnect thanh cong duoc ghi rieng.
+- So mat ket noi tinh theo thoi diem xac nhan su co; so tu phuc hoi tinh theo
+  thoi diem xac nhan phuc hoi trong 24 gio truot. Vi vay mot su co bat dau tu
+  hom truoc van co the duoc tinh phuc hoi trong cua so hien tai.
+- Thoi gian su co tinh tu luc xac nhan mat den luc xac nhan phuc hoi/ngat theo
+  doi, cat theo cua so 24 gio. Day la thoi gian ghi nhan boi probe, khong phai
+  phep do uptime lien tuc; cac lan ngat ngan giua hai vong probe co the bi bo qua.
+- Giu lich su da dong 7 ngay, hien 8 su co gan nhat giao voi 24 gio; khong xoa
+  su co dang mo. Tranh dem trung khi watchdog khoi dong lai trong cung generation.
+
+Hien ho tro watchdog WireGuard/AmneziaWG. Xray hien `Not monitored` thay vi so 0
+gay hieu nham. Neu SQLite ghi loi, giao dien canh bao thong ke co the thieu;
+loi ghi lich su khong dung co che reconnect.
 
 ```bash
 sudo journalctl -u wg-captive-watchdog -n 60 --no-pager

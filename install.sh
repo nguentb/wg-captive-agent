@@ -13,6 +13,7 @@ node --check web/reality-config.js
 bash -n bin/wg-captive-reality
 node --check web/amnezia-config.js
 node --check web/relay-probe.js
+node --check web/relay-history.js
 for script in bin/wg-captive-agent bin/wg-captive-redirect bin/wg-captive-amneziawg bin/wg-captive-watchdog scripts/install-amneziawg.sh scripts/remove-legacy-xray.sh scripts/remove-legacy-openvpn.sh; do
   bash -n "$script"
 done
@@ -80,6 +81,7 @@ install -m 0644 web/backup-upload.js /usr/local/lib/wg-captive-agent/backup-uplo
 install -m 0644 web/reality-config.js /usr/local/lib/wg-captive-agent/reality-config.js
 install -m 0644 web/amnezia-config.js /usr/local/lib/wg-captive-agent/amnezia-config.js
 install -m 0644 web/relay-probe.js /usr/local/lib/wg-captive-agent/relay-probe.js
+install -m 0644 web/relay-history.js /usr/local/lib/wg-captive-agent/relay-history.js
 
 if [[ ! -f /etc/wg-captive-expired.txt ]]; then
   install -m 0644 examples/wg-captive-expired.txt /etc/wg-captive-expired.txt
