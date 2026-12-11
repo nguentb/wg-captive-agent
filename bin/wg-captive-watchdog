@@ -11,6 +11,7 @@ PROBE_PRIORITY=1999
 PROBE_ROUTE_PROTOCOL=186
 PROBE_TARGETS=(1.1.1.1 8.8.8.8 9.9.9.9)
 WATCHDOG_COOLDOWN=30
+WATCHDOG_WG_INTERVAL=5
 probe_source=""
 probe_owned=0
 
@@ -85,6 +86,63 @@ watchdog_probe() {
   return 1
 }
 
+watchdog_retry_current() {
+  local current_pid
+  [[ -f "$RELAY_TUNNEL_FLAG" && "$(cat "$RELAY_TUNNEL_FLAG")" == "$intent" ]] || return 1
+  if [[ -n "${NETNS_PID:-}" ]]; then
+    current_pid="$(timeout 4 docker inspect -f '{{.State.Pid}}' "$WG_EASY_CONTAINER" 2>/dev/null)" || return 1
+    [[ "$current_pid" == "$NETNS_PID" ]] || return 1
+  fi
+}
+
+watchdog_wireguard_wait() {
+  local second
+  for ((second=0; second<WATCHDOG_WG_INTERVAL; second++)); do
+    watchdog_retry_current || return 1
+    sleep 1
+  done
+}
+
+watchdog_wireguard_monitor() {
+  local result reconnected=0 was_recovering
+  failures=0; recovering=0; next_restart=0
+  while :; do
+    watchdog_retry_current || return 3
+    was_recovering="$recovering"
+    if [[ "$recovering" == 1 ]]; then
+      now="$(date +%s)"
+      last_restart="$now"
+      watchdog_save reconnecting
+      echo 'relay_watchdog: reconnecting WireGuard after confirmed probe failures'
+      # Each call holds relay.lock only during the reconnect and rechecks intent.
+      timeout 20 "$AGENT_BIN" relay-recover "$intent" || true
+      reconnected=1
+      watchdog_retry_current || return 3
+    fi
+    # Probe immediately after reconnect. Do not infer Internet health from
+    # an UP interface, a fresh handshake or growing encrypted byte counters.
+    result=0
+    watchdog_probe 0 || result=$?
+    watchdog_retry_current || return 3
+    now="$(date +%s)"
+    rx="$(watchdog_rx)" || rx=-1
+    [[ "$result" != 2 ]] || return 2
+    if [[ "$result" == 0 ]]; then
+      failures=0; recovering=0
+      if [[ "$reconnected" == 1 ]]; then watchdog_save healthy_retry;
+      else watchdog_save healthy_probe; fi
+      return 0
+    fi
+    failures=$((failures + 1))
+    if [[ "$failures" -ge 3 ]]; then recovering=1; fi
+    watchdog_save "$([[ "$recovering" == 1 ]] && echo recovering || echo suspect)"
+    # The third failure triggers the first reconnect immediately. Subsequent
+    # failed reconnect/probe rounds wait five seconds without holding relay.lock.
+    if [[ "$recovering" == 1 && "$was_recovering" == 0 ]]; then continue; fi
+    watchdog_wireguard_wait || return 3
+  done
+}
+
 watchdog_save() {
   local status="$1"
   (umask 077; printf '%s %s %s %s %s %s\n' "$identity" "$rx" "$failures" "$recovering" "$next_restart" "$last_restart" > "$WATCHDOG_STATE.tmp")
@@ -111,6 +169,16 @@ watchdog_tick() {
   fi
   if [[ "$old_identity" != "$identity" ]]; then
     previous_rx=-1; failures=0; recovering=0; next_restart=0; last_restart=0
+  fi
+  if [[ "$RELAY_PROTOCOL" == wireguard ]]; then
+    result=0
+    watchdog_wireguard_monitor || result=$?
+    now="$(date +%s)"
+    case "$result" in
+      2) watchdog_save probe_setup_error ;;
+      3) watchdog_save retry_cancelled ;;
+    esac
+    return
   fi
   rx="$(watchdog_rx)" || rx=-1
   # First sample is probed too: a historical nonzero counter is not current health.

@@ -39,15 +39,71 @@ echo "Xray starting; waiting up to ${startup_timeout}s for xray-exit"
 "${prefix[@]}" "$XRAY_BIN" run -config "$runtime" &
 child=$!
 sleep_pid=""
+declare -A rpf_before=() rpf_applied=()
+rpf_read() {
+  "${prefix[@]}" sysctl -n "net/ipv4/conf/$1/rp_filter"
+}
+rpf_write() {
+  "${prefix[@]}" sysctl -qw "net/ipv4/conf/$1/rp_filter=$2"
+}
+rpf_prepare() {
+  local snapshot dev value global
+  snapshot="$("${prefix[@]}" sh -ec '
+# xray-rpf-snapshot
+for path in /proc/sys/net/ipv4/conf/*/rp_filter; do
+  read -r value < "$path"
+  dev="${path%/rp_filter}"
+  printf "%s %s\n" "${dev##*/}" "$value"
+done
+')" || return 1
+  while read -r dev value; do
+    [[ "$dev" =~ ^[a-zA-Z0-9_.:@-]+$ && "$value" =~ ^[012]$ ]] || return 1
+    rpf_before["$dev"]="$value"
+  done <<< "$snapshot"
+  [[ -n "${rpf_before[all]:-}" && -n "${rpf_before[xray-exit]:-}" ]] || return 1
+  global="${rpf_before[all]}"
+  # Linux uses max(all, interface). Preserve that effective value everywhere
+  # else (including defaults for new links) before lowering the global value.
+  for dev in "${!rpf_before[@]}"; do
+    [[ "$dev" != all && "$dev" != xray-exit ]] || continue
+    value="${rpf_before[$dev]}"
+    if (( value < global )); then
+      rpf_applied["$dev"]="$global"
+      rpf_write "$dev" "$global" || return 1
+    fi
+  done
+  for dev in all xray-exit; do
+    rpf_applied["$dev"]=0
+    rpf_write "$dev" 0 || return 1
+  done
+}
+rpf_restore() {
+  local dev current
+  if [[ -n "$pid" ]] && [[ "$(docker inspect -f '{{.State.Pid}}' "$WG_EASY_CONTAINER" 2>/dev/null)" != "$pid" ]]; then
+    echo 'Xray rp_filter restore skipped: container namespace changed' >&2
+    return
+  fi
+  # Restore all first; do not overwrite settings an administrator changed.
+  for dev in all "${!rpf_applied[@]}"; do
+    [[ -n "${rpf_applied[$dev]:-}" ]] || continue
+    current="$(rpf_read "$dev" 2>/dev/null)" || continue
+    if [[ "$current" == "${rpf_applied[$dev]}" ]]; then
+      rpf_write "$dev" "${rpf_before[$dev]}" || echo "Xray could not restore rp_filter for $dev" >&2
+    fi
+    unset 'rpf_applied[$dev]'
+  done
+}
 cleanup() {
   if [[ -n "$sleep_pid" ]]; then kill "$sleep_pid" 2>/dev/null || true; fi
   kill "$child" 2>/dev/null || true
   wait "$child" 2>/dev/null || true
+  rpf_restore
 }
 trap cleanup EXIT
 trap 'exit 0' TERM INT
 restored=0
 seen_tun=0
+rpf_ready=0
 started_at=$SECONDS
 route_flag="${RELAY_ROUTE_FLAG:-/etc/wg-captive-relay.enabled}"
 while kill -0 "$child" 2>/dev/null; do
@@ -56,6 +112,14 @@ while kill -0 "$child" 2>/dev/null; do
   fi
   if "${prefix[@]}" ip link show dev xray-exit up | grep -q .; then
     seen_tun=1
+    if [[ "$rpf_ready" == 0 ]]; then
+      if ! rpf_prepare; then
+        echo 'Xray cannot prepare namespace rp_filter; refusing to apply relay routes' >&2
+        exit 1
+      fi
+      rpf_ready=1
+      echo 'Xray namespace rp_filter prepared'
+    fi
     if [[ "$restored" == 0 && -f "$route_flag" ]] &&
         "${AGENT_BIN:-/usr/local/sbin/wg-captive-agent}" relay-reapply; then
       restored=1

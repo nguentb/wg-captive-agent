@@ -1,9 +1,9 @@
 [Unit]
-Description=Check relay health every 30 seconds
+Description=Check relay health every minute
 
 [Timer]
-OnBootSec=45
-OnUnitInactiveSec=30
+OnBootSec=60
+OnUnitInactiveSec=60
 AccuracySec=1
 
 [Install]

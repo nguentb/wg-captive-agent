@@ -7,8 +7,8 @@ export CONFIG_FILE="$test_dir/absent.env" STATE_DB="$test_dir/absent.db"
 export AGENT_BIN="$repo/bin/wg-captive-agent" WATCHDOG_LIBRARY=1
 export RELAY_WATCHDOG_DIR="$test_dir" RELAY_TUNNEL_FLAG="$test_dir/intent" RELAY_HEALTH_FILE="$test_dir/health"
 source "$repo/bin/wg-captive-watchdog"
-RELAY_PROTOCOL=wireguard
-RELAY_EXIT_IF=wg-exit
+RELAY_PROTOCOL=amneziawg
+RELAY_EXIT_IF=awg-exit
 WG_EASY_CONTAINER=wg-easy
 RELAY_ROUTE_FLAG="$test_dir/route"
 log="$test_dir/log"
@@ -21,7 +21,7 @@ watchdog_rx() { echo "$rx_value"; }
 original_probe="$(declare -f watchdog_probe)"
 watchdog_probe() { echo probe >> "$log"; echo "probe_mode ${1:-0}" >> "$log"; return "$probe_result"; }
 timeout() { echo "$*" >> "$log"; }
-echo 'enabled:wireguard:1:2' > "$RELAY_TUNNEL_FLAG"
+echo 'enabled:amneziawg:1:2' > "$RELAY_TUNNEL_FLAG"
 watchdog_tick
 grep -q 'watchdog_failures: 1' "$RELAY_HEALTH_FILE"
 watchdog_tick
@@ -46,7 +46,7 @@ probe_result=0
 watchdog_tick
 grep -q 'watchdog_state: healthy_probe' "$RELAY_HEALTH_FILE"
 grep -q 'watchdog_failures: 0' "$RELAY_HEALTH_FILE"
-rx_value=1
+rx_value=2048
 probe_result=1
 before="$(grep -c '^probe$' "$log")"
 watchdog_tick
@@ -56,7 +56,7 @@ probe_result=2
 watchdog_tick
 grep -q 'watchdog_state: probe_setup_error' "$RELAY_HEALTH_FILE"
 [[ "$(grep -c relay-recover "$log")" == 3 ]]
-echo 'disabled:wireguard:2:3' > "$RELAY_TUNNEL_FLAG"
+echo 'disabled:amneziawg:2:3' > "$RELAY_TUNNEL_FLAG"
 watchdog_tick
 grep -q 'watchdog_state: idle' "$RELAY_HEALTH_FILE"
 [[ "$(grep -c relay-recover "$log")" == 3 ]]

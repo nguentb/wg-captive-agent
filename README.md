@@ -773,21 +773,29 @@ Tai lieu upstream: [AWG-Go](https://github.com/amnezia-vpn/amneziawg-go),
 
 ## Watchdog WireGuard / AmneziaWG
 
-Installer bat `wg-captive-watchdog.timer`: moi 30 giay sau khi vong truoc hoan tat.
+Installer bat `wg-captive-watchdog.timer`: moi 60 giay sau khi vong truoc hoan tat.
 Chi theo doi WG/AWG dang duoc chon va tunnel dang duoc yeu cau bat.
 Lan cap nhat dau tien tiep nhan tunnel WG/AWG dang chay, khong tu
 bat tunnel dang tat. Trang thai yeu cau tunnel luu trong
 `/etc/wg-captive-relay-tunnel.state` va chi thay doi qua agent/API.
 
-- RX tang so voi lan truoc: healthy, khong probe.
-- RX khong tang, bi reset, khong doc duoc, hoac mau dau tien: probe `1.1.1.1`.
-- Moi dich thu ICMP, roi TCP 443 neu ICMP that bai. Neu van loi, thu `8.8.8.8`
-  va `9.9.9.9` de xac minh truoc khi vao reconnect. Mot dich tra loi la du de
-  reset chuoi loi. Khi da reconnect, chi kiem tra RX va dich chinh `1.1.1.1`,
-  khong thu lai cac dich phu moi vong.
-- Ba vong lien tiep deu that bai: restart tunnel. Tiep tuc kiem tra va restart
-  lai khi van loi, cach nhau it nhat 30 giay (khong gioi han so lan). RX tang
-  hoac probe thanh cong se dung phuc hoi va reset chuoi loi.
+- WireGuard: moi lan kiem tra deu probe duong data, khong suy ra Internet
+  hoat dong chi tu interface UP, handshake hay RX counter.
+- Probe `1.1.1.1`, thu ICMP roi TCP443; neu that bai thu `8.8.8.8` va `9.9.9.9`.
+  Bat ky dich nao tra loi la healthy. Neu ca ba that bai, nghi 5 giay roi kiem
+  tra lai; du 3 lan lien tiep that bai (tinh ca lan dau) thi reconnect ngay.
+- Sau moi reconnect WireGuard, probe ngay, khong cho 1 phut. Neu thanh cong
+  thi dung, reset chuoi loi va quay ve lich 60 giay. Neu van that bai thi nghi
+  5 giay, reconnect va probe tiep, khong gioi han so lan cho toi khi thanh cong
+  hoac nguoi quan tri tat/doi tunnel. Khoang nghi 5 giay tinh tu khi probe ket
+  thuc; thoi gian timeout probe va reconnect duoc cong them, khong phai cam ket
+  moi 5 giay theo dong ho. Moi probe ICMP/TCP toi da 6 giay/dich.
+- Kiem tra lai tunnel generation va container PID truoc/sau moi probe/reconnect
+  va trong luc nghi. Khong giu relay.lock khi nghi hoac probe; tat tunnel tren
+  portal khong bi chan boi vong reconnect. Bao `suspect`, `reconnecting`,
+  `recovering`, `healthy_retry` hoac `retry_cancelled` tuy trang thai.
+- AmneziaWG giu logic cu: RX tang la healthy; neu khong thi probe. Ba vong loi
+  moi restart, toi thieu 30 giay giua cac lan restart. Xray khong dung watchdog nay.
 - Tat Tunnel/Relay tren web hoac agent se huy y dinh phuc hoi. Tat Route rieng
   khong tat tunnel/watchdog. Khong dung `wg-quick down` ngoai agent neu muon
   tat lau dai, vi watchdog van xem do la tunnel can phuc hoi.

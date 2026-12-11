@@ -90,6 +90,26 @@ UP within 30 seconds, startup fails instead of waiting indefinitely. A
 failed route reapply preserves the requested Route state so the supervisor
 can retry on the next three-second pass. Manual Route-off is still respected.
 
+When `xray-exit` becomes UP, the supervisor disables IPv4 reverse-path
+filtering for that TUN before reapplying routes. Linux uses the maximum of
+`conf/all/rp_filter` and the interface value, so both must be zero. Before
+lowering `all`, the supervisor preserves the effective filtering level on
+every other existing interface and on `default`. Settings are changed only
+inside the selected wg-easy network namespace (or the host namespace when
+explicitly configured with `WG_EASY_CONTAINER=host`). This fixes the case
+where SYN-ACK packets enter `xray-exit` but never reach `wg0`.
+
+Original settings are restored on normal stop or startup failure, unless
+an administrator changed them meanwhile. A replacement container is never
+modified during cleanup. Forced termination with SIGKILL cannot run this
+cleanup. A failed preparation stops startup rather than applying routes
+with a broken return path. The log reports `Xray namespace rp_filter prepared`.
+
+No external `ExecStartPost` helper is required. If an earlier manual workaround
+created `/etc/systemd/system/wg-captive-reality.service.d/rpf-fix.conf`, leave
+that drop-in disabled, reload systemd, and restart Tunnel through the portal
+after updating. The old helper file alone has no effect while not referenced.
+
 For troubleshooting on the relay, capture these after starting Tunnel:
 
 ```sh

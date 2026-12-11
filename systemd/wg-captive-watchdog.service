@@ -5,6 +5,6 @@ After=network-online.target docker.service wg-captive-admin.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/wg-captive-watchdog
-TimeoutStartSec=50
+TimeoutStartSec=infinity
 TimeoutStopSec=5
 UMask=0077
