@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+AGENT_BIN="${AGENT_BIN:-/usr/local/sbin/wg-captive-agent}"
+WG_CAPTIVE_LIBRARY=1 source "$AGENT_BIN"
+[[ -f "$BLOCKED_LOG_READY" ]] || exit 0
+db_load_runtime_config
+resolve_netns
+exec node /usr/local/lib/wg-captive-agent/blocked-audit.js "$STATE_DB" "${NETNS_PID:-host}" "${WG_EASY_CONTAINER:-host}" "$BLOCKED_LOG_GROUP" /run/wg-captive-blocklog "$BLOCKED_LOG_READY"

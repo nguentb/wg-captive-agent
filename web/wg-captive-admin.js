@@ -13,6 +13,7 @@ const { relayProtocol, normalizeAmneziaConfig } = require("./relay-config");
 const { normalizeRealityConfig } = require("./reality-config");
 const { uploadBackup } = require("./backup-upload");
 const relayHistory = require("./relay-history");
+const blockedAudit = require("./blocked-audit");
 
 const CONFIG_FILE = process.env.CONFIG_FILE || "/etc/wg-captive-agent.env";
 const HOST = process.env.ADMIN_HOST || "0.0.0.0";
@@ -158,6 +159,7 @@ CREATE TABLE IF NOT EXISTS relay_config (
 );
 INSERT OR IGNORE INTO relay_config(id) VALUES(1);
 ${relayHistory.schema}
+${blockedAudit.schema}
 `);
   ensureDbColumn(config, "client_state", "expired_at", "TEXT");
   ensureDbColumn(config, "client_state", "source_order", "INTEGER NOT NULL DEFAULT 999999");
@@ -1194,6 +1196,38 @@ function renderFloatingDatePicker(box,ip){const selected=pickerDate(ip);const mo
 function renderApiTokens(){const box=$('apiTokenList');if(!box)return;const tokens=state.api_tokens||[];if(!tokens.length){box.innerHTML='<div class="api-token-empty">No API tokens yet.</div>';return}box.innerHTML=tokens.map((item)=>'<div class="api-token-row" data-id="'+escapeHtml(item.id)+'"><div><div class="api-token-name">'+escapeHtml(item.name||'API token')+'</div><span class="api-token-meta">'+escapeHtml(item.prefix||'wgc_')+'... · '+escapeHtml(item.created_at||'')+'</span></div><button type="button" class="ghost compact api-token-copy" data-id="'+escapeHtml(item.id)+'">Copy</button><button type="button" class="ghost danger compact api-token-delete" data-id="'+escapeHtml(item.id)+'">Delete</button></div>').join('')}
 async function copyText(value){try{await navigator.clipboard.writeText(value);return true}catch{const input=document.createElement('textarea');input.value=value;document.body.appendChild(input);input.select();const ok=document.execCommand('copy');input.remove();return ok}}
 function renderBlockedDestInput(){$('BLOCKED_DEST_IPS').disabled=!$('BLOCKED_DEST_ENABLED').checked}
+let auditBusy=false,auditCursor=0,auditNext=null,auditQuery='',auditStack=[];
+function initBlockedAudit(){
+  const section=document.createElement('section');section.id='blockedAudit';
+  section.innerHTML='<style>#blockedAudit{margin-top:24px;border-top:1px solid var(--line);padding-top:20px;min-width:0}#blockedAudit h2{font-size:16px;margin:0}#blockedAudit .audit-head{display:flex;gap:12px;justify-content:space-between;align-items:center}#blockedAuditRefresh{width:34px;height:34px;padding:0;border-radius:6px;font-size:22px}#blockedAuditFilter{display:flex;gap:8px;margin:14px 0}#blockedAuditFilter input{min-width:0;flex:1;border:1px solid var(--line);background:#0b1421;color:var(--text);padding:10px;border-radius:6px;font:inherit}#blockedAudit button{border-radius:6px}#blockedAuditState{font-size:12px;color:var(--muted);min-height:18px}#blockedAudit table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}#blockedAudit th{text-align:left;color:var(--muted);font-weight:500}#blockedAudit td,#blockedAudit th{padding:11px 8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;vertical-align:top}#blockedAudit td small{display:block;color:var(--muted);margin-top:3px}#blockedAudit .audit-nav{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}#blockedAudit .audit-note{font-size:11px;color:var(--muted)}@media(max-width:600px){#blockedAudit thead{display:none}#blockedAudit tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:8px 0;border-bottom:1px solid var(--line)}#blockedAudit td{display:block;border:0;padding:6px 4px}#blockedAudit td:before{content:attr(data-label);display:block;color:var(--muted);margin-bottom:4px}#blockedAudit td:first-child{grid-column:1/-1}}</style>'+
+    '<div class="audit-head"><h2>Blocked access log</h2><button type="button" id="blockedAuditRefresh" class="ghost" title="Refresh blocked access log" aria-label="Refresh blocked access log">&#8635;</button></div>'+
+    '<form id="blockedAuditFilter"><input id="blockedAuditQuery" type="search" placeholder="User or IP" aria-label="Filter blocked access by user or IP" maxlength="128"><button class="ghost compact" type="submit">Search</button></form>'+
+    '<p id="blockedAuditState" role="status"></p><table><thead><tr><th>Time</th><th>User</th><th>VPN IP</th><th>Blocked IP</th><th>Protocol / port</th></tr></thead><tbody id="blockedAuditRows"></tbody></table>'+
+    '<p class="audit-note" title="At most one record per source/destination per minute, with a global logging limit. Repeated packets may be omitted.">Sampled records / 7-day retention</p><div class="audit-nav"><button type="button" id="blockedAuditNewer" class="ghost compact" disabled>Newer</button><button type="button" id="blockedAuditOlder" class="ghost compact" disabled>Older</button></div>';
+  const responsive=document.createElement('style');responsive.textContent='#settingsTab .backup-panel form{min-width:0;width:100%}#settingsTab .backup-panel input[type=file]{min-width:0;max-width:100%;width:100%}';section.appendChild(responsive);
+  $('settingsForm').insertAdjacentElement('afterend',section);
+  $('blockedAuditRefresh').addEventListener('click',()=>loadBlockedAudit('refresh'));
+  $('blockedAuditFilter').addEventListener('submit',event=>{event.preventDefault();loadBlockedAudit('search')});
+  $('blockedAuditOlder').addEventListener('click',()=>loadBlockedAudit('older'));
+  $('blockedAuditNewer').addEventListener('click',()=>loadBlockedAudit('newer'));
+}
+async function loadBlockedAudit(direction='poll'){
+  if(auditBusy)return;auditBusy=true;
+  const cursor=direction==='older'?auditNext:direction==='newer'?auditStack[auditStack.length-1]:direction==='poll'?auditCursor:0;
+  const query=direction==='search'?$('blockedAuditQuery').value.trim():auditQuery;
+  try{
+    const data=await api(API_BASE+'/blocked-access?before='+(cursor||0)+'&q='+encodeURIComponent(query));
+    if(direction==='older')auditStack.push(auditCursor);else if(direction==='newer')auditStack.pop();else if(direction!=='poll')auditStack=[];
+    auditCursor=cursor||0;auditQuery=query;auditNext=data.next;
+    const names={6:'TCP',17:'UDP',1:'ICMP'},phase=data.collector?.phase;
+    $('blockedAuditState').textContent=!data.enabled?'Logging off':phase==='active'?'Logging active':phase==='storage_error'?'Log storage error':'Collector unavailable';
+    if(data.collector?.dropped)$('blockedAuditState').textContent+=' / '+data.collector.dropped+' collector records omitted';
+    $('blockedAuditRows').innerHTML=(data.records||[]).map(item=>'<tr><td data-label="Time">'+relayTime(item.recorded_at)+'</td><td data-label="User">'+escapeHtml(item.client_name||'Unknown client')+'</td><td data-label="VPN IP">'+escapeHtml(item.source_ip)+'</td><td data-label="Blocked IP">'+escapeHtml(item.destination_ip)+'</td><td data-label="Protocol / port">'+escapeHtml(names[item.protocol]||item.protocol)+(item.destination_port===null?'':' / '+escapeHtml(item.destination_port))+'</td></tr>').join('')||'<tr><td colspan="5">No blocked access recorded</td></tr>';
+    $('blockedAuditNewer').disabled=!auditStack.length;$('blockedAuditOlder').disabled=!auditNext;
+  }catch(error){$('blockedAuditState').textContent='Log update failed: '+error.message}
+  finally{auditBusy=false}
+}
+setInterval(()=>{if(!document.hidden&&!$('settingsTab').classList.contains('hidden')&&!auditCursor)loadBlockedAudit()},10000);
 function renderBackupDelivery(){const portal=$('BACKUP_DELIVERY').value==='portal';$('BACKUP_PORTAL_TOKEN').closest('label').classList.toggle('hidden',!portal);for(const key of ['TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID'])$(key).closest('label').classList.toggle('hidden',portal)}
 $('BACKUP_DELIVERY').addEventListener('change',renderBackupDelivery);
 function renderSettings(){$('BACKUP_PORTAL_TOKEN').value='';$('BACKUP_PORTAL_TOKEN').placeholder=state.config.BACKUP_PORTAL_TOKEN_SET?'Saved (leave blank to keep)':'Node API token on portal';for(const key of ['BACKUP_DELIVERY','SERVER_NAME','PORTAL_URL','SERVER_PUBLIC_IP','RELAY_CLIENT_SUBNET','BLOCKED_DEST_IPS','TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID','AUTO_BACKUP_TIMES'])if($(key))$(key).value=state.config[key]||(key==='BACKUP_DELIVERY'?'direct':'');if($('TELEGRAM_BACKUP_ENABLED'))$('TELEGRAM_BACKUP_ENABLED').checked=state.config.TELEGRAM_BACKUP_ENABLED!=='0';if($('AUTO_BACKUP_ENABLED'))$('AUTO_BACKUP_ENABLED').checked=state.config.AUTO_BACKUP_ENABLED==='1';if($('BLOCK_DNS'))$('BLOCK_DNS').checked=state.config.BLOCK_DNS==='1';if($('BLOCK_DOT'))$('BLOCK_DOT').checked=state.config.BLOCK_DOT==='1';$('BLOCKED_DEST_ENABLED').checked=state.config.BLOCKED_DEST_ENABLED===undefined?Boolean($('BLOCKED_DEST_IPS').value.trim()):state.config.BLOCKED_DEST_ENABLED==='1';renderBlockedDestInput();renderBackupDelivery();updateAutoBackupCard();renderApiTokens()}
@@ -1300,7 +1334,7 @@ async function relayRequest(action,protocol=state.relay?.protocol||'wireguard'){
 }
 function bindRelaySwitch(id,onAction,offAction,onToast,offToast){$(id).addEventListener('change',async()=>{const checked=$(id).checked;renderRelay();try{await relayRequest(checked?onAction:offAction);toast(checked?onToast:offToast)}catch{}})}
 async function load(){const data=await api(API_ENDPOINTS.state);state=data;relayLastFull=relayLastUpdate=Date.now();renderClients();renderSettings();renderRelay()}
-function activateTab(btn){document.querySelectorAll('.tab').forEach((b)=>b.classList.remove('active'));btn.classList.add('active');for(const name of ['clients','relay','settings'])$(name+'Tab').classList.toggle('hidden',btn.dataset.tab!==name);if(btn.dataset.tab==='relay')refreshRelayStatus(true)}
+function activateTab(btn){document.querySelectorAll('.tab').forEach((b)=>b.classList.remove('active'));btn.classList.add('active');for(const name of ['clients','relay','settings'])$(name+'Tab').classList.toggle('hidden',btn.dataset.tab!==name);if(btn.dataset.tab==='relay')refreshRelayStatus(true);if(btn.dataset.tab==='settings')loadBlockedAudit('refresh')}
 document.querySelectorAll('.tab').forEach((btn)=>btn.addEventListener('click',()=>activateTab(btn)));
 document.querySelectorAll('.filter-pill').forEach((btn)=>btn.addEventListener('click',()=>{activeClientFilter=btn.dataset.filter||'all';renderClients()}));
 $('clientList').addEventListener('change',async(e)=>{if(!e.target.matches('input[type="checkbox"]'))return;const input=e.target;const ip=input.dataset.ip;if(pendingToggles[ip]){input.checked=pendingToggles[ip].previousChecked;return}const nextChecked=input.checked;const previousChecked=!nextChecked;const seq=++toggleSeq;pendingToggles[ip]={previousChecked,nextChecked,seq};input.checked=previousChecked;input.disabled=true;const row=input.closest('.client-row');const label=input.closest('.switch');if(label)label.classList.add('is-pending');const status=row&&row.querySelector('.status span');if(status)status.textContent='updating';try{const data=await api(API_ENDPOINTS.clientStatus(ip),{method:'POST',body:JSON.stringify({status:nextChecked?'active':'disabled'})});if(!pendingToggles[ip]||pendingToggles[ip].seq!==seq)return;mergeClientResult(ip,!nextChecked,data.clients);delete pendingToggles[ip];toast(nextChecked?'Client active':'Client disabled');renderClients()}catch(error){if(pendingToggles[ip]&&pendingToggles[ip].seq===seq)delete pendingToggles[ip];toast(error.message);renderClients()}});
@@ -1375,7 +1409,7 @@ $('clientSyncBtn').addEventListener('click',async()=>{const btn=$('clientSyncBtn
 $('expiryCheckBtn').addEventListener('click',async()=>{const btn=$('expiryCheckBtn');btn.disabled=true;try{const data=await api(API_ENDPOINTS.expiryCheck,{method:'POST',body:'{}'});state.clients=data.clients||state.clients;renderClients();const count=data.result?.newly_expired?.length||0;toast(count?'Da dua '+count+' user ve expired':'Khong co user moi het han')}catch(error){toast(error.message)}finally{btn.disabled=false}});
 $('backupBtn').addEventListener('click',async()=>{const data=await api(API_ENDPOINTS.backup,{method:'POST',body:'{}'});const result=data.backup?.telegram;toast(result?.via==='portal'?(result.ok?(result.state==='sent'?'Backup already sent':'Backup queued on portal'):'Backup saved locally; portal upload failed'):result?.skipped?'Backup saved locally':result?.ok?'Backup sent to Telegram':'Backup saved locally; Telegram delivery failed')});
 $('restoreForm').addEventListener('submit',async(e)=>{e.preventDefault();const file=$('restoreFile').files[0];if(!file){toast('Choose backup file');return}const form=new FormData();form.append('backup',file);const res=await fetch(API_ENDPOINTS.restore,{method:'POST',body:form});const data=await res.json();if(!res.ok||data.ok===false)throw new Error(data.error||'Restore failed');toast('Restore complete');await load()});
-initSidebar();initScrollHoverGuard();load().catch((error)=>toast(error.message));`; }
+initSidebar();initScrollHoverGuard();initBlockedAudit();load().catch((error)=>toast(error.message));`; }
 
 async function handleApi(req, res) {
   const config = loadConfig();
@@ -1384,6 +1418,20 @@ async function handleApi(req, res) {
   const pathname = url.pathname;
   const jsonBody = async () => JSON.parse(await readBody(req) || "{}");
   const clientsPayload = async (extra = {}) => ({ ok: true, clients: loadClients(config), ...extra });
+
+  if (req.method === "GET" && pathname === "/api/v1/blocked-access") {
+    const before = url.searchParams.get("before") || "0", q = (url.searchParams.get("q") || "").trim();
+    if (!/^\d+$/.test(before) || !Number.isSafeInteger(Number(before)) || q.length > 128) return sendJson(res, 400, { ok: false, error: "Invalid log filter" });
+    const where = ["recorded_at >= " + (Math.floor(Date.now() / 1000) - 7 * 86400)];
+    if (Number(before)) where.push("id < " + Number(before));
+    if (q) where.push(`(instr(lower(client_name),lower(${sqlQuote(q)}))>0 OR source_ip=${sqlQuote(q)} OR destination_ip=${sqlQuote(q)})`);
+    const rows = sqliteRows(config, `SELECT id,recorded_at,source_ip,client_name,destination_ip,protocol,destination_port FROM blocked_access WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT 51`);
+    let collector = { phase: "unavailable" };
+    try { collector = JSON.parse(fs.readFileSync(config.BLOCKED_LOG_STATUS || "/run/wg-captive-blocklog/status.json", "utf8")); } catch {}
+    const fresh = Number.isFinite(collector.observed_at) && Math.abs(Date.now() / 1000 - collector.observed_at) < 20;
+    return sendJson(res, 200, { ok: true, records: rows.slice(0, 50), next: rows.length > 50 ? rows[49].id : null,
+      collector: { phase: fresh ? collector.phase : "unavailable", dropped: Number(collector.dropped) || 0 }, enabled: config.BLOCKED_DEST_ENABLED !== "0" && Boolean(config.BLOCKED_DEST_IPS?.trim()) });
+  }
 
   if (req.method === "GET" && pathname === "/api/v1") {
     return sendJson(res, 200, { ok: true, version: "v1", auth: "Bearer ADMIN_API_TOKEN or admin cookie", endpoints: {
@@ -1403,6 +1451,7 @@ async function handleApi(req, res) {
       token_delete: "DELETE /api/v1/tokens/{id}",
       expiry_check: "POST /api/v1/expiry/check",
       relay_get: "GET /api/v1/relay",
+      blocked_access: "GET /api/v1/blocked-access?q=user-or-ip&before=id",
       relay_health: "GET /api/v1/relay/health",
       relay_action: "POST /api/v1/relay/action { action }",
       relay_import: "POST /api/v1/relay/import multipart relayConf",

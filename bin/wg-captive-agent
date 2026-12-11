@@ -21,6 +21,8 @@ BLOCKED_DEST_IPS="${BLOCKED_DEST_IPS:-}"
 BLOCKED_DEST_ENABLED_DEFAULT="${BLOCKED_DEST_ENABLED:-1}"
 BLOCKED_DEST_ENABLED="$BLOCKED_DEST_ENABLED_DEFAULT"
 BLOCKED_DEST_ACTIVE=0
+BLOCKED_LOG_GROUP=51822
+BLOCKED_LOG_READY="${BLOCKED_LOG_READY:-/run/wg-captive-agent/blocked-log.enabled}"
 PORTAL_IP="${PORTAL_IP:-}"
 PORTAL_URL="${PORTAL_URL:-}"
 CAPTIVE_REDIRECT_PORT="${CAPTIVE_REDIRECT_PORT:-51823}"
@@ -718,17 +720,38 @@ remove_blocked_dest_rule() {
 
 apply_blocked_dest_rules() {
   local match=(-m set --match-set "$BLOCKED_DEST_IPSET_NAME" dst)
+  local log_rule=(FORWARD -i "$WG_INTERFACE" "${match[@]}" -m hashlimit --hashlimit-upto 1/minute --hashlimit-burst 1 --hashlimit-mode srcip,dstip --hashlimit-name wg_block_log --hashlimit-htable-max 8192 --hashlimit-htable-expire 60000 -m limit --limit 20/second --limit-burst 40 -j NFLOG --nflog-group "$BLOCKED_LOG_GROUP" --nflog-prefix WG_BLOCKED_DST --nflog-size 64)
   # Remove the old unscoped rule if an earlier deployment left one behind.
   remove_blocked_dest_rule filter FORWARD "${match[@]}" -j REJECT || return 1
   if [[ "$BLOCKED_DEST_ACTIVE" == 1 ]]; then
     iptables_insert_once filter FORWARD -i "$WG_INTERFACE" "${match[@]}" -j REJECT || return 1
+    # Logging is best effort; failure must never weaken the REJECT rule.
+    if iptables_insert_once filter "${log_rule[@]}"; then
+      blocked_log_service start
+    else
+      blocked_log_service stop
+      echo 'wg-captive-agent: blocked-IP logging unavailable; REJECT remains active' >&2
+    fi
     if ipt -t mangle -nL "$RELAY_MARK_CHAIN" >/dev/null 2>&1; then
       iptables_insert_once mangle "$RELAY_MARK_CHAIN" "${match[@]}" -j RETURN || return 1
     fi
   else
+    remove_blocked_dest_rule filter "${log_rule[@]}" || return 1
+    blocked_log_service stop
     remove_blocked_dest_rule mangle "$RELAY_MARK_CHAIN" "${match[@]}" -j RETURN || return 1
     remove_blocked_dest_rule filter FORWARD -i "$WG_INTERFACE" "${match[@]}" -j REJECT || return 1
   fi
+}
+
+blocked_log_service() {
+  [[ -f /etc/systemd/system/wg-captive-blocklog.service ]] || return 0
+  if [[ "$1" == start ]]; then
+    install -d -m 0755 "$(dirname "$BLOCKED_LOG_READY")"
+    touch "$BLOCKED_LOG_READY"
+  else
+    rm -f "$BLOCKED_LOG_READY"
+  fi
+  systemctl "$1" --no-block wg-captive-blocklog.service >/dev/null 2>&1 || true
 }
 
 sync_blocked_dest_ipset() {
@@ -763,6 +786,8 @@ sync_blocked_dest_ipset() {
 
 cleanup() {
   resolve_netns
+  BLOCKED_DEST_ACTIVE=0
+  apply_blocked_dest_rules || true
   ipt -t filter -D FORWARD -i "$WG_INTERFACE" -m set --match-set "$BLOCKED_DEST_IPSET_NAME" dst -j REJECT >/dev/null 2>&1 || true
   ipt -t filter -D FORWARD -m set --match-set "$BLOCKED_DEST_IPSET_NAME" dst -j REJECT >/dev/null 2>&1 || true
   ipt -t nat -D PREROUTING -i "$WG_INTERFACE" -m set --match-set "$IPSET_NAME" src -j "$NAT_CHAIN" >/dev/null 2>&1 || true

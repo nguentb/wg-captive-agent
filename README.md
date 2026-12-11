@@ -771,6 +771,32 @@ AWG van dung UDP: khong dam bao vuot chan IP hay chan toan bo UDP.
 Tai lieu upstream: [AWG-Go](https://github.com/amnezia-vpn/amneziawg-go),
 [AWG tools](https://github.com/amnezia-vpn/amneziawg-tools).
 
+## Log truy cap IP bi chan
+
+Khi bat `Block destination IPs` va danh sach co IP/CIDR hop le, agent them
+NFLOG truoc rule REJECT va chay `wg-captive-blocklog.service` trong network
+namespace cua wg-easy. Ghi lai IPv4 VPN cua client, ten/public key tai luc ghi,
+IP dich thuc te, protocol/port va thoi gian. Bang Settings / Blocked access log
+cho tim theo ten user hoac IP, phan trang va xem ca lich su khi da tat chan.
+API admin: `GET /api/v1/blocked-access?q=user-or-ip&before=id`; public key khong
+duoc tra ve API. Neu khong co client tuong ung, hien Unknown client va giu IP
+nguon, khong gan nham ten cua client khac. Doi ten/xoa client khong sua log cu.
+
+Installer cai `ulogd2` va `ulogd2-json`; collector dung config/FIFO rieng trong
+`/run/wg-captive-blocklog`, NFLOG group 51822. Khong sua config ulogd hien co,
+khong bat `nf_log_all_netns`, khong luu payload, URL hay noi dung ung dung.
+Chi SQLite metadata duoc luu, di kem backup database; raw JSON khong ghi ra dia.
+Tat chuc nang chan hoac de danh sach rong se go rule NFLOG va dung collector.
+Loi logging khong bo qua REJECT; giao dien bao Collector unavailable/Storage error.
+
+Log la lay mau, khong phai bo dem tat ca packet/ket noi: gioi han 1 ban ghi/phut
+cho moi cap source/destination, them gioi han tong 20/giay (burst 40). Co the
+bo sot trong luc restart, overload hoac mat du lieu netlink. Giu toi da 7 ngay
+va 50.000 dong; queue RAM toi da 500 muc. Collector ghi bat ke web co mo hay
+khong; giao dien chi tu doc log moi 10 giay khi Settings dang hien thi. Viec
+ghi nhan cho thay thiet bi da gui traffic, khong chung minh nguoi dung chu dong
+go IP hay truy cap mot website cu the.
+
 ## Watchdog WireGuard / AmneziaWG
 
 Installer bat `wg-captive-watchdog.timer`: moi 60 giay sau khi vong truoc hoan tat.

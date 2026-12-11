@@ -18,6 +18,7 @@ async function main() {
   const errors = [];
   let watchdogHealth = null;
   let healthRequests = 0;
+  let blockEnabled = preview;
   let historyData = null;
   const health = () => watchdogHealth && relay.tunnel_up ? { ...watchdogHealth, protocol: relay.protocol } : { protocol: relay.protocol, available: false, enabled: false };
   const history = () => historyData?.protocol === relay.protocol ? historyData : { protocol: relay.protocol, available: false, supported: relay.protocol !== 'reality' };
@@ -40,18 +41,31 @@ async function main() {
       return res.end(preview ? html.replace("</body>", '<script>document.querySelector(\'[data-tab="relay"]\').click()</script></body>') : html);
     }
     res.setHeader("Content-Type", "application/json");
-    if (req.url === "/api/v1/state") return res.end(JSON.stringify({ config: {}, clients: [], relay: snapshot() }));
+    if (req.url === "/api/v1/state") return res.end(JSON.stringify({ config: preview ? {BLOCKED_DEST_ENABLED:'1',BLOCKED_DEST_IPS:'203.0.113.10\n198.51.100.0/24'} : {}, clients: [], relay: snapshot() }));
     if (req.url === "/api/v1/settings") {
       let text = "";
       for await (const chunk of req) text += chunk;
       const config = JSON.parse(text);
+      blockEnabled = config.BLOCKED_DEST_ENABLED === "1";
+      if (!preview) {
       assert.equal(config.BLOCKED_DEST_IPS, "203.0.113.10");
       assert.equal(config.BLOCKED_DEST_ENABLED, "0");
       assert.equal(config.BACKUP_DELIVERY, "portal");
       assert.equal(config.BACKUP_PORTAL_TOKEN, "node-api-token-123456");
+      }
       delete config.BACKUP_PORTAL_TOKEN;
       config.BACKUP_PORTAL_TOKEN_SET = true;
       return res.end(JSON.stringify({ ok: true, config, result: { ok: true } }));
+    }
+    if (req.url.startsWith('/api/v1/blocked-access')) {
+      const url = new URL(req.url, 'http://localhost'), q = url.searchParams.get('q'), before = url.searchParams.get('before');
+      const now = Math.floor(Date.now() / 1000);
+      let records = before === '2' ? [{id:1,client_name:'Older user',source_ip:'10.8.0.4',destination_ip:'203.0.113.10',protocol:1,destination_port:null,recorded_at:now-3600}] : [
+        {id:3,client_name:'Alice',source_ip:'10.8.0.2',destination_ip:'203.0.113.10',protocol:6,destination_port:443,recorded_at:now-20},
+        {id:2,client_name:preview?'Bob':'<img src=x onerror=alert(1)>',source_ip:'10.8.0.3',destination_ip:'198.51.100.12',protocol:17,destination_port:53,recorded_at:now-60}
+      ];
+      if (q) records = records.filter(item => item.client_name.includes(q));
+      return res.end(JSON.stringify({ok:true,records,next:q||before==='2'?null:2,enabled:blockEnabled,collector:{phase:'active',dropped:0}}));
     }
     if (req.url === "/api/v1/relay") return res.end(JSON.stringify({ config: {}, relay: snapshot() }));
     if (req.url === "/api/v1/relay/health") { healthRequests++; return res.end(JSON.stringify({ ok: true, health: health(), history: history() })); }
@@ -222,6 +236,18 @@ async function main() {
     assert.equal(await page.locator("#relayLogsDetails").evaluate(el => el.open), true);
     assert.ok((await page.locator("#relayRuntimeLogs").textContent()).includes("Fixture runtime"));
     await page.evaluate(() => document.querySelector('[data-tab="settings"]').click());
+    await page.waitForFunction(() => document.querySelector('#blockedAuditRows').textContent.includes('Alice'));
+    assert.equal(await page.locator('#blockedAuditRows img').count(), 0);
+    await page.locator('#blockedAuditQuery').fill('Alice');
+    await page.locator('#blockedAuditFilter button').click();
+    await page.waitForFunction(() => document.querySelectorAll('#blockedAuditRows tr').length===1);
+    await page.locator('#blockedAuditQuery').fill('');
+    await page.locator('#blockedAuditFilter button').click();
+    await page.waitForFunction(() => document.querySelectorAll('#blockedAuditRows tr').length===2);
+    await page.locator('#blockedAuditOlder').click();
+    await page.waitForFunction(() => document.querySelector('#blockedAuditRows').textContent.includes('Older user'));
+    await page.locator('#blockedAuditNewer').click();
+    await page.waitForFunction(() => document.querySelector('#blockedAuditRows').textContent.includes('Alice'));
     await page.waitForTimeout(200);
     const requestsBefore = healthRequests;
     await page.waitForTimeout(2200);
@@ -272,9 +298,13 @@ async function main() {
     assert.equal(await page.locator("#BACKUP_PORTAL_TOKEN").inputValue(), "");
     assert.equal(await page.locator("#BACKUP_DELIVERY").inputValue(), "portal");
     await page.screenshot({ path: path.resolve(".artifacts/backup-settings-desktop.png"), fullPage: true });
-    await page.setViewportSize({ width: 390, height: 844 });
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    await page.screenshot({ path: path.resolve(".artifacts/backup-settings-mobile.png"), fullPage: true });
+    await page.locator('#blockedAudit').screenshot({path:path.resolve('.artifacts/blocked-access-desktop.png')});
+    for (const width of [390,320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(()=>scrollTo(0,0));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: path.resolve('.artifacts/blocked-access-mobile-'+width+'.png'), fullPage: true });
+    }
     assert.deepEqual(errors, []);
     console.log("Relay UI: desktop/mobile and manual protocol switching passed");
   } finally {

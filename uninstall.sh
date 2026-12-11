@@ -76,6 +76,7 @@ remove_captive_rules() {
   netns_run iptables -t mangle -D PREROUTING -m set --match-set "$IPSET_NAME" src -j WG_CAPTIVE_MARK
   netns_run iptables -D FORWARD -i "$WG_INTERFACE" -m set --match-set "$BLOCKED_DEST_IPSET_NAME" dst -j REJECT
   netns_run iptables -D FORWARD -m set --match-set "$BLOCKED_DEST_IPSET_NAME" dst -j REJECT
+  netns_run iptables -D FORWARD -i "$WG_INTERFACE" -m set --match-set "$BLOCKED_DEST_IPSET_NAME" dst -m hashlimit --hashlimit-upto 1/minute --hashlimit-burst 1 --hashlimit-mode srcip,dstip --hashlimit-name wg_block_log --hashlimit-htable-max 8192 --hashlimit-htable-expire 60000 -m limit --limit 20/second --limit-burst 40 -j NFLOG --nflog-group 51822 --nflog-prefix WG_BLOCKED_DST --nflog-size 64
   netns_run iptables -D FORWARD -i "$WG_INTERFACE" -m set --match-set "$IPSET_NAME" src -j WG_CAPTIVE_FILTER
   netns_run iptables -D FORWARD -m set --match-set "$IPSET_NAME" src -j WG_CAPTIVE_FILTER
   netns_run iptables -t nat -F WG_CAPTIVE_NAT
@@ -122,6 +123,7 @@ stop_services() {
     log "Stopping systemd services"
     run systemctl disable --now wg-captive-watchdog.timer
     run systemctl stop wg-captive-watchdog.service
+    run systemctl stop wg-captive-blocklog.service
     run systemctl disable --now wg-captive-agent.service
     run systemctl disable --now wg-captive-admin.service
     run systemctl disable --now wg-captive-redirect.service
@@ -152,6 +154,9 @@ remove_files() {
   rm -f /usr/local/sbin/wg-captive-openvpn
   rm -f /usr/local/sbin/wg-captive-amneziawg
   rm -f /usr/local/sbin/wg-captive-watchdog
+  rm -f /usr/local/sbin/wg-captive-blocklog
+  rm -f /etc/systemd/system/wg-captive-blocklog.service
+  rm -f /run/wg-captive-agent/blocked-log.enabled
   rm -f /usr/local/bin/wg-captive-install-amneziawg
   rm -f /usr/local/sbin/wg-captive-xray
   rm -f /usr/local/bin/wg-captive-xray-install

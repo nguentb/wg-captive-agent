@@ -14,6 +14,8 @@ bash -n bin/wg-captive-reality
 node --check web/amnezia-config.js
 node --check web/relay-probe.js
 node --check web/relay-history.js
+node --check web/blocked-audit.js
+bash -n bin/wg-captive-blocklog
 for script in bin/wg-captive-agent bin/wg-captive-redirect bin/wg-captive-amneziawg bin/wg-captive-watchdog scripts/install-amneziawg.sh scripts/remove-legacy-xray.sh scripts/remove-legacy-openvpn.sh; do
   bash -n "$script"
 done
@@ -32,6 +34,19 @@ if ! command -v sqlite3 >/dev/null 2>&1; then
   else
     echo "sqlite3 is required. Install sqlite3 first, then run install.sh again." >&2
     exit 1
+  fi
+fi
+
+if [[ ! -x /usr/sbin/ulogd ]] || ! dpkg-query -W -f='${Status}' ulogd2-json 2>/dev/null | grep -q 'install ok installed'; then
+  ulogd_existing=0
+  if [[ -x /usr/sbin/ulogd ]]; then ulogd_existing=1; fi
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update
+    apt-get -o DPkg::Lock::Timeout=300 install -y ulogd2 ulogd2-json
+    # Use our namespace-scoped collector, not a newly installed default daemon.
+    if [[ "$ulogd_existing" == 0 ]]; then systemctl disable --now ulogd2.service 2>/dev/null || true; fi
+  else
+    echo 'Install ulogd2 and ulogd2-json for blocked-IP access logging.' >&2
   fi
 fi
 
@@ -58,6 +73,7 @@ chmod 0600 /etc/wg-captive-agent.env
 
 # Normalize old env quoting before the previous agent sources it during cleanup.
 systemctl stop wg-captive-watchdog.timer wg-captive-watchdog.service 2>/dev/null || true
+systemctl stop wg-captive-blocklog.service 2>/dev/null || true
 bash scripts/remove-legacy-openvpn.sh
 bash scripts/remove-legacy-xray.sh
 install -m 0755 bin/wg-captive-agent /usr/local/sbin/wg-captive-agent
@@ -65,6 +81,7 @@ install -m 0755 bin/wg-captive-redirect /usr/local/sbin/wg-captive-redirect
 install -m 0755 bin/wg-captive-amneziawg /usr/local/sbin/wg-captive-amneziawg
 install -m 0755 bin/wg-captive-reality /usr/local/sbin/wg-captive-reality
 install -m 0755 bin/wg-captive-watchdog /usr/local/sbin/wg-captive-watchdog
+install -m 0755 bin/wg-captive-blocklog /usr/local/sbin/wg-captive-blocklog
 install -m 0755 scripts/install-amneziawg.sh /usr/local/bin/wg-captive-install-amneziawg
 install -m 0755 scripts/wg-captive-update /usr/local/bin/wg-captive-update
 install -m 0755 scripts/wg-captive-ssl-cloudflare /usr/local/bin/wg-captive-ssl-cloudflare
@@ -82,6 +99,7 @@ install -m 0644 web/reality-config.js /usr/local/lib/wg-captive-agent/reality-co
 install -m 0644 web/amnezia-config.js /usr/local/lib/wg-captive-agent/amnezia-config.js
 install -m 0644 web/relay-probe.js /usr/local/lib/wg-captive-agent/relay-probe.js
 install -m 0644 web/relay-history.js /usr/local/lib/wg-captive-agent/relay-history.js
+install -m 0644 web/blocked-audit.js /usr/local/lib/wg-captive-agent/blocked-audit.js
 
 if [[ ! -f /etc/wg-captive-expired.txt ]]; then
   install -m 0644 examples/wg-captive-expired.txt /etc/wg-captive-expired.txt
@@ -95,6 +113,7 @@ install -m 0644 systemd/wg-captive-amneziawg.service /etc/systemd/system/wg-capt
 install -m 0644 systemd/wg-captive-reality.service /etc/systemd/system/wg-captive-reality.service
 install -m 0644 systemd/wg-captive-watchdog.service /etc/systemd/system/wg-captive-watchdog.service
 install -m 0644 systemd/wg-captive-watchdog.timer /etc/systemd/system/wg-captive-watchdog.timer
+install -m 0644 systemd/wg-captive-blocklog.service /etc/systemd/system/wg-captive-blocklog.service
 
 systemctl daemon-reload
 /usr/local/sbin/wg-captive-agent relay-watchdog-adopt || true

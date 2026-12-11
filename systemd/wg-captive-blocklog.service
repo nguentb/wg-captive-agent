@@ -1,0 +1,14 @@
+[Unit]
+Description=Record blocked destination access from WireGuard clients
+After=docker.service wg-captive-admin.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/wg-captive-blocklog
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+RuntimeDirectory=wg-captive-blocklog
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
