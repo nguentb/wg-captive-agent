@@ -42,7 +42,9 @@ function ulogdConfig(plugins, group, output) {
   if (!Number.isInteger(group) || group < 1 || group > 65535) throw new Error("Invalid NFLOG group");
   if (plugins.length !== 5 || plugins.some(file => !path.isAbsolute(file) || /["\r\n]/.test(file))) throw new Error("Invalid ulogd plugins");
   if (!path.isAbsolute(output || "") || /["\r\n]/.test(output)) throw new Error("Invalid audit FIFO");
-  return `[global]\nlogfile="/dev/stderr"\nloglevel=7\n` + plugins.map(file => `plugin="${file}"\n`).join("") +
+  // Use ulogd's stdout keyword: systemd/Node may supply a socket as fd 2,
+  // which cannot be reopened through /dev/stderr.
+  return `[global]\nlogfile="stdout"\nloglevel=7\n` + plugins.map(file => `plugin="${file}"\n`).join("") +
     `stack=blocked:NFLOG,base:BASE,ifi:IFINDEX,ips:IP2STR,json:JSON
 [blocked]
 group=${group}
@@ -81,8 +83,8 @@ async function collect(db, namespace, container, group, directory, readyFile) {
   fs.writeFileSync(configFile, ulogdConfig(plugins, group, fifo), { mode: 0o600 });
   const binary = process.env.ULOGD_BIN || "/usr/sbin/ulogd";
   const args = ["-c", configFile, "-p", path.join(directory, "ulogd.pid")];
-  const child = namespace === "host" ? spawn(binary, args, { stdio: ["ignore", "ignore", "inherit"] }) :
-    spawn("nsenter", ["-t", namespace, "-n", binary, ...args], { stdio: ["ignore", "ignore", "inherit"] });
+  const child = namespace === "host" ? spawn(binary, args, { stdio: ["ignore", "inherit", "inherit"] }) :
+    spawn("nsenter", ["-t", namespace, "-n", binary, ...args], { stdio: ["ignore", "inherit", "inherit"] });
   let stopping = false, failed = false, buffer = "", overflow = false, checking = false;
   const queue = new Map();
   function flush() {

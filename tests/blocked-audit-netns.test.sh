@@ -24,7 +24,18 @@ ipset add codex_blockaudit 198.18.0.0/24
 iptables -A OUTPUT "${log_rule[@]}"
 iptables -A OUTPUT "${reject_rule[@]}"
 touch "$work/enabled"
-node "$helper" "$work/state.db" host host 51822 "$work/runtime" "$work/enabled" > "$work/collector.log" 2>&1 &
+# Node's piped stderr is a Unix socket on Linux, like the journal stream.
+# Reopening /dev/stderr fails here; ulogd must use its native stdout keyword.
+node -e '
+const { spawn } = require("node:child_process");
+const child = spawn(process.execPath, process.argv.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
+child.stdout.pipe(process.stdout);
+child.stderr.pipe(process.stderr);
+process.on("SIGTERM", () => child.kill("SIGTERM"));
+process.on("SIGINT", () => child.kill("SIGINT"));
+child.on("error", error => { console.error(error); process.exitCode = 1; });
+child.on("exit", code => { process.exitCode = code === 0 ? 0 : 1; });
+' "$helper" "$work/state.db" host host 51822 "$work/runtime" "$work/enabled" > "$work/collector.log" 2>&1 &
 collector=$!
 for n in {1..60}; do
   grep -q '"phase":"active"' "$work/runtime/status.json" 2>/dev/null && break

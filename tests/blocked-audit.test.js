@@ -40,6 +40,8 @@ test("ulogd config is isolated, uses a private JSON FIFO and rejects injected pa
   const plugins = Array.from({ length: 5 }, (_, n) => "/usr/lib/ulogd/plugin" + n + ".so");
   assert.ok(ulogdConfig(plugins, 51822, "/run/audit/events.pipe").includes('file="/run/audit/events.pipe"'));
   assert.ok(ulogdConfig(plugins, 51822, "/run/audit/events.pipe").includes("unbind=0"));
+  assert.ok(ulogdConfig(plugins, 51822, "/run/audit/events.pipe").includes('logfile="stdout"'));
+  assert.equal(ulogdConfig(plugins, 51822, "/run/audit/events.pipe").includes('/dev/stderr'), false);
   assert.throws(() => ulogdConfig(plugins, 65536, "/run/audit/events.pipe"));
   assert.throws(() => ulogdConfig([...plugins.slice(1), '/tmp/x"\nstack=bad'], 51822, "/run/events.pipe"));
   assert.throws(() => ulogdConfig(plugins, 51822, '/tmp/x"\nbad'));
