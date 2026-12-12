@@ -17,7 +17,8 @@ nsenter() {
   printf 'nsenter %s\n' "$*" >> "$RELAY_TEST_LOG"
   [[ "$1" == -t && "$2" == 1234 && "$3" == -n ]]
   shift 3
-  "$@"
+  # These mocks are exported Bash functions, not real host executables.
+  if [[ "$1" == sh ]]; then shift; bash "$@"; else "$@"; fi
 }
 ipset() {
   printf 'host ipset %s\n' "$*" >> "$RELAY_TEST_LOG"

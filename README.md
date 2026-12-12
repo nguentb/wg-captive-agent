@@ -207,7 +207,7 @@ RELAY_EXIT_CONF=/etc/wg-captive-relay-exit.conf
 RELAY_ROUTE_FLAG=/etc/wg-captive-relay.enabled
 
 SERVER_NAME=wg-server-01
-SERVER_PUBLIC_IP=203.0.113.20
+SERVER_PUBLIC_IP=
 BACKUP_DIR=/var/backups/wg-captive
 
 TELEGRAM_BOT_TOKEN=
@@ -230,6 +230,8 @@ REDIRECT_TOKEN_CLEANUP_TIMES=03:20,15:20
 EXPIRY_CHECK_ENABLED=1
 EXPIRY_CHECK_TIMES=00:10,12:10
 ```
+`SERVER_PUBLIC_IP` de trong se duoc tu dong do va luu khi chay installer, qua HTTPS IPv4 (api.ipify.org, fallback ipv4.icanhazip.com), toi da khoang 10 giay. Gia tri da cau hinh duoc giu nguyen khi cai lai/update; rieng IP mau cu `203.0.113.20` se duoc thay the. Neu khong do duoc thi installer canh bao va tiep tuc; dien Server IP trong Settings. Day la IPv4 public cua duong ra server, co the la IP NAT, khong nhat thiet la dia chi gan tren card mang. Khong co job do IP dinh ky.
+
 Luu y captive popup: nen de `BLOCK_DNS=0` va `BLOCK_DOT=0` de thiet bi resolve duoc cac domain kiem tra captive nhu `captive.apple.com`, `connectivitycheck.gstatic.com`, `neverssl.com`. Agent van chan web/traffic sau do bang firewall; DNS chi duoc mo de popup co co hoi kich hoat.
 
 
@@ -262,6 +264,8 @@ Tab `Relay`:
 
 Tab `Settings`:
 
+- Cac nhom Node, Access va Backup duoc tach rieng; nut Save o dau trang bao trang thai chua luu/luu loi. Loi luu khong xoa du lieu dang nhap.
+- Blocked access log va API tokens mac dinh thu gon. Log chi tai khi mo va dung polling khi thu gon, roi tab Settings hoac an trang; collector tren server van ghi nhan truy cap bi chan.
 - Cai dat `PORTAL_URL`, `SERVER_PUBLIC_IP` va `RELAY_CLIENT_SUBNET` cho relay route, mac dinh `10.8.0.0/24`.
 - Cai dat Telegram bot token/chat ID.
 - Bat/tat gui backup len Telegram.

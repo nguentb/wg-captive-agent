@@ -15,6 +15,7 @@ node --check web/amnezia-config.js
 node --check web/relay-probe.js
 node --check web/relay-history.js
 node --check web/blocked-audit.js
+node --check scripts/detect-server-ip.js
 bash -n bin/wg-captive-blocklog
 for script in bin/wg-captive-agent bin/wg-captive-redirect bin/wg-captive-amneziawg bin/wg-captive-watchdog scripts/install-amneziawg.sh scripts/remove-legacy-xray.sh scripts/remove-legacy-openvpn.sh; do
   bash -n "$script"
@@ -70,6 +71,7 @@ if [[ "$hash_value" == scrypt\$* ]]; then
   rm -f "$tmp_env"
 fi
 chmod 0600 /etc/wg-captive-agent.env
+node scripts/detect-server-ip.js /etc/wg-captive-agent.env || true
 
 # Normalize old env quoting before the previous agent sources it during cleanup.
 systemctl stop wg-captive-watchdog.timer wg-captive-watchdog.service 2>/dev/null || true

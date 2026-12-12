@@ -50,7 +50,11 @@ sqlite3() { if [[ "$*" == *'SELECT protocol'* ]]; then echo reality; else echo "
 docker() { cat "$XRAY_TEST_DIR/container-pid"; }
 node() { if [[ "$*" == *endpoint* ]]; then echo exit.example.com; else echo '{"inbounds":[]}'; fi; }
 getent() { echo '203.0.113.9 STREAM'; }
-nsenter() { printf '%s\n' "$*" >> "$XRAY_TEST_DIR/netns"; shift 3; "$@"; }
+nsenter() {
+  printf '%s\n' "$*" >> "$XRAY_TEST_DIR/netns"; shift 3
+  # Match real nsenter's exec behavior for the background core so TERM reaches it.
+  if [[ "$1" == "$XRAY_BIN" && "$2" == run && "$3" == -config ]]; then exec "$@"; else "$@"; fi
+}
 ip() { [[ -f "$XRAY_TEST_DIR/link" ]] || return 1; echo '3: xray-exit: <UP>'; }
 install() { mkdir -p "${@: -1}"; }
 sh() {

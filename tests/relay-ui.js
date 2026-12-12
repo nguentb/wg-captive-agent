@@ -18,6 +18,7 @@ async function main() {
   const errors = [];
   let watchdogHealth = null;
   let healthRequests = 0;
+  let auditRequests = 0;
   let blockEnabled = preview;
   let historyData = null;
   const health = () => watchdogHealth && relay.tunnel_up ? { ...watchdogHealth, protocol: relay.protocol } : { protocol: relay.protocol, available: false, enabled: false };
@@ -38,10 +39,11 @@ async function main() {
     if (req.url === "/") {
       res.setHeader("Content-Type", "text/html");
       const html = api.appPage();
-      return res.end(preview ? html.replace("</body>", '<script>document.querySelector(\'[data-tab="relay"]\').click()</script></body>') : html);
+      const tab = process.env.RELAY_PREVIEW_TAB === 'settings' ? 'settings' : 'relay';
+      return res.end(preview ? html.replace("</body>", `<script>document.querySelector('[data-tab="${tab}"]').click()</script></body>`) : html);
     }
     res.setHeader("Content-Type", "application/json");
-    if (req.url === "/api/v1/state") return res.end(JSON.stringify({ config: preview ? {BLOCKED_DEST_ENABLED:'1',BLOCKED_DEST_IPS:'203.0.113.10\n198.51.100.0/24'} : {}, clients: [], relay: snapshot() }));
+    if (req.url === "/api/v1/state") return res.end(JSON.stringify({ config: preview ? {SERVER_NAME:'relay-01',SERVER_PUBLIC_IP:'203.0.113.25',PORTAL_URL:'https://portal.example.com',RELAY_CLIENT_SUBNET:'10.8.0.0/24',BACKUP_DELIVERY:'portal',BACKUP_PORTAL_TOKEN_SET:true,TELEGRAM_BACKUP_ENABLED:'1',AUTO_BACKUP_ENABLED:'1',AUTO_BACKUP_TIMES:'02:01',BLOCKED_DEST_ENABLED:'1',BLOCKED_DEST_IPS:'203.0.113.10\n198.51.100.0/24'} : {}, clients: [], relay: snapshot() }));
     if (req.url === "/api/v1/settings") {
       let text = "";
       for await (const chunk of req) text += chunk;
@@ -52,12 +54,20 @@ async function main() {
       assert.equal(config.BLOCKED_DEST_ENABLED, "0");
       assert.equal(config.BACKUP_DELIVERY, "portal");
       assert.equal(config.BACKUP_PORTAL_TOKEN, "node-api-token-123456");
+      assert.equal(config.SERVER_NAME, "relay-review");
+      assert.equal(config.SERVER_PUBLIC_IP, "203.0.113.25");
+      assert.equal(config.AUTO_BACKUP_ENABLED, "1");
+      assert.equal(config.AUTO_BACKUP_TIMES, "02:01,14:00");
+      assert.equal(config.TELEGRAM_BACKUP_ENABLED, "1");
+      assert.equal(config.BLOCK_DNS, "1");
+      assert.equal(config.BLOCK_DOT, "0");
       }
       delete config.BACKUP_PORTAL_TOKEN;
       config.BACKUP_PORTAL_TOKEN_SET = true;
       return res.end(JSON.stringify({ ok: true, config, result: { ok: true } }));
     }
     if (req.url.startsWith('/api/v1/blocked-access')) {
+      auditRequests++;
       const url = new URL(req.url, 'http://localhost'), q = url.searchParams.get('q'), before = url.searchParams.get('before');
       const now = Math.floor(Date.now() / 1000);
       let records = before === '2' ? [{id:1,client_name:'Older user',source_ip:'10.8.0.4',destination_ip:'203.0.113.10',protocol:1,destination_port:null,recorded_at:now-3600}] : [
@@ -236,7 +246,16 @@ async function main() {
     assert.equal(await page.locator("#relayLogsDetails").evaluate(el => el.open), true);
     assert.ok((await page.locator("#relayRuntimeLogs").textContent()).includes("Fixture runtime"));
     await page.evaluate(() => document.querySelector('[data-tab="settings"]').click());
+    assert.equal(await page.locator('#blockedAuditDetails').evaluate(el=>el.open), false);
+    assert.equal(await page.locator('#blockedAuditQuery').isVisible(), false);
+    assert.equal(auditRequests, 0);
+    await page.locator('#blockedAuditDetails summary').click();
     await page.waitForFunction(() => document.querySelector('#blockedAuditRows').textContent.includes('Alice'));
+    await page.locator('#blockedAuditDetails summary').click();
+    const requestsWhenCollapsed = auditRequests;
+    await page.waitForTimeout(10200);
+    assert.equal(auditRequests, requestsWhenCollapsed);
+    await page.locator('#blockedAuditDetails summary').click();
     assert.equal(await page.locator('#blockedAuditRows img').count(), 0);
     await page.locator('#blockedAuditQuery').fill('Alice');
     await page.locator('#blockedAuditFilter button').click();
@@ -285,21 +304,60 @@ async function main() {
     assert.equal(await page.locator("#TELEGRAM_BOT_TOKEN").isVisible(), false);
     assert.equal(await page.locator("#BACKUP_PORTAL_TOKEN").isVisible(), true);
     await page.locator("#BACKUP_PORTAL_TOKEN").fill("node-api-token-123456");
+    await page.locator('#SERVER_NAME').fill('relay-review');
+    await page.locator('#SERVER_PUBLIC_IP').fill('203.0.113.25');
+    await page.locator('#AUTO_BACKUP_ENABLED').check();
+    await page.locator('#AUTO_BACKUP_TIMES').fill('02:01,14:00');
+    await page.locator('#BLOCK_DNS').check();
     const blockToggle = page.locator("#BLOCKED_DEST_ENABLED");
     const blockList = page.locator("#BLOCKED_DEST_IPS");
     assert(await blockList.isDisabled());
     await blockToggle.check();
     await blockList.fill("203.0.113.10");
     await blockToggle.uncheck();
+    assert.equal(await page.locator('#settingsSaveState').textContent(), 'Unsaved changes');
+    assert.equal(await page.locator('#settingsBlockCount').textContent(), '1 entry / Off');
+    await page.route('**/api/v1/settings', route => route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Temporary failure'})}));
+    await page.getByRole('button', {name:'Save settings'}).click();
+    await page.waitForFunction(()=>document.querySelector('#settingsSaveState').textContent==='Save failed');
+    assert.equal(await page.locator('#BACKUP_PORTAL_TOKEN').inputValue(), 'node-api-token-123456');
+    assert.equal(await page.locator('#settingsFields').isDisabled(), false);
+    await page.unroute('**/api/v1/settings');
     await page.getByRole("button", { name: "Save settings" }).click();
     await page.waitForFunction(() => document.querySelector("#toast").textContent === "Settings saved");
     assert(await blockList.isDisabled());
     assert.equal(await blockList.inputValue(), "203.0.113.10");
     assert.equal(await page.locator("#BACKUP_PORTAL_TOKEN").inputValue(), "");
     assert.equal(await page.locator("#BACKUP_DELIVERY").inputValue(), "portal");
+    assert.equal(await page.locator('#AUTO_BACKUP_TIMES').inputValue(), '02:01,14:00');
+    assert.equal(await page.locator('#settingsBackupSummary').textContent(), 'Portal / 02:01,14:00');
+    assert.equal(await page.locator('#settingsSaveState').textContent(), 'Saved just now');
+    assert.equal(await page.locator('#settingsTokens').evaluate(el=>el.open), false);
+    assert.equal(await page.locator('#settingsTokenCount').textContent(), '0');
+    await page.locator('#settingsTokens summary').click();
+    assert.equal(await page.locator('#apiTokenName').isVisible(), true);
+    await page.route('**/api/v1/tokens', route => route.fulfill({contentType:'application/json',body:JSON.stringify({ok:true,tokens:[{id:'test-token',name:'Monitoring',prefix:'wgc_test',created_at:'2026-12-12'}]})}));
+    await page.locator('#apiTokenName').fill('Monitoring');
+    await page.getByRole('button',{name:'Add token',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#settingsTokenCount').textContent==='1');
+    await page.route('**/api/v1/tokens/test-token', route=>route.fulfill({contentType:'application/json',body:JSON.stringify({ok:true,tokens:[]})}));
+    page.once('dialog',dialog=>dialog.accept());
+    await page.locator('.api-token-delete').click();
+    await page.waitForFunction(()=>document.querySelector('#settingsTokenCount').textContent==='0');
+    await page.locator('#settingsTokens summary').click();
+    await page.route('**/api/v1/backup',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Backup unavailable'})}));
+    await page.locator('#backupBtn').click();
+    await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Backup unavailable');
+    assert.equal(await page.locator('#backupBtn').isDisabled(),false);
+    await page.locator('#restoreFile').setInputFiles({name:'backup.tar.gz',mimeType:'application/gzip',buffer:Buffer.from('test archive')});
+    await page.route('**/api/v1/restore',route=>route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({error:'Invalid backup archive'})}));
+    await page.locator('#restoreForm button').click();
+    await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Invalid backup archive');
+    assert.equal(await page.locator('#restoreForm button').isDisabled(),false);
+    await page.locator('#restoreFile').setInputFiles([]);
     await page.screenshot({ path: path.resolve(".artifacts/backup-settings-desktop.png"), fullPage: true });
     await page.locator('#blockedAudit').screenshot({path:path.resolve('.artifacts/blocked-access-desktop.png')});
-    for (const width of [390,320]) {
+    for (const width of [1280,1000,760,600,390,320]) {
       await page.setViewportSize({ width, height: 844 });
       await page.evaluate(()=>scrollTo(0,0));
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
