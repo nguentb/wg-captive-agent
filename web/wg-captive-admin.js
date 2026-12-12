@@ -1083,33 +1083,43 @@ function setupPasswordPage(message = "") {
 function relayPanel() {
   return `<section id="relayTab" class="settings hidden">
 <style>.relay-protocols{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:18px;padding-bottom:8px}.relay-protocols button{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);padding:10px 16px;font:inherit;font-weight:750;cursor:pointer}.relay-protocols button.active{border-color:#20c76a;color:#f8fafc}.relay-profile-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}.relay-profile-head strong{font-size:18px}.relay-profile-head span{color:var(--muted);font-size:13px}.relay-profile-meta{display:grid;gap:5px}.relay-select-btn{max-width:100%;white-space:normal}.relay-import{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.relay-import input{min-width:0;max-width:100%;flex:1 1 200px}.relay-import button{flex:0 0 auto}.relay-status-grid pre{overflow-wrap:anywhere}button:disabled{opacity:.5;cursor:not-allowed}@media(max-width:500px){.relay-op-row{flex-wrap:wrap;gap:12px}.relay-op-actions{margin-left:auto}.relay-protocols button{padding:10px}.relay-import button{flex:1 1 auto}}</style>
-<div class="section-head"><div><div class="relay-title-line"><h1>Relay</h1><label class="switch relay-master-switch" title="Toggle relay"><input type="checkbox" id="RELAY_MASTER"><span class="slider"></span></label></div><p id="relayActiveLabel"></p></div></div>
+<div class="relay-toolbar"><div class="relay-overview"><div class="relay-overview-copy"><h1>Relay</h1><p id="relayActiveLabel" role="status"></p></div><div class="relay-master-control"><label class="switch relay-master-switch" title="Toggle relay"><input type="checkbox" id="RELAY_MASTER" aria-label="Toggle relay routing"><span class="slider"></span></label></div></div>
 <div class="relay-protocols" role="tablist" aria-label="Tunnel protocol"><button type="button" role="tab" data-relay-protocol="wireguard">WireGuard UDP</button><button type="button" role="tab" data-relay-protocol="amneziawg">AmneziaWG UDP</button><button type="button" role="tab" data-relay-protocol="reality">Xray REALITY</button></div>
+</div>
+<div class="relay-config-surface">
 <div class="relay-profile-head"><div class="relay-profile-meta"><strong id="relayProfileTitle"></strong><span id="relayProfileState"></span></div><button type="button" id="relaySelectBtn" class="ghost relay-select-btn">Use this tunnel</button></div>
 <div class="backup-panel" id="relayFilePanel"><form id="relayImportForm" class="relay-import" enctype="multipart/form-data"><input type="file" id="relayConfFile" name="relayConf" accept=".conf,text/plain"><button type="submit" class="ghost" id="relayImportBtn">Import .conf</button><button type="button" id="relayDeleteConfigBtn" class="ghost danger">Delete config</button></form></div>
 <style>.reality-panel{padding:14px 0 18px;border-top:1px solid var(--line)}.reality-panel h2{font-size:16px;margin:0 0 12px}.reality-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}.reality-fields label,.reality-panel>label{display:grid;gap:6px;min-width:0;font-size:13px;color:var(--muted)}.reality-fields input,.reality-fields select,.reality-panel select{min-width:0;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:7px;color:var(--text);background:#0b1421;font:inherit}.reality-wide{grid-column:1/-1}.reality-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.reality-toolbar output{overflow-wrap:anywhere;color:var(--muted)}.reality-summary{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:0 0 14px;font-size:13px}.reality-summary dt{color:var(--muted)}.reality-summary dd{margin:0;overflow-wrap:anywhere}.reality-panel fieldset{border:0;padding:0;margin:0;min-width:0}@media(max-width:540px){.reality-fields{grid-template-columns:minmax(0,1fr)}}</style>
-<style>#relayFilePanel.hidden,#relayRawConfig.hidden,#realityForm.hidden,#realityTestBar.hidden,#realityManual.hidden,#realityLinkBox.hidden{display:none}.relay-status-grid.reality-runtime{grid-template-columns:minmax(0,1fr)}#realityMode{width:auto;min-width:140px;margin-left:8px}</style>
+<style>#relayFilePanel.hidden,#relayRawConfig.hidden,#realityForm.hidden,#realityTestBar.hidden{display:none}.relay-status-grid.reality-runtime{grid-template-columns:minmax(0,1fr)}</style>
 <form id="realityForm" class="reality-panel hidden" autocomplete="off">
   <h2>VLESS / REALITY / Vision</h2>
   <dl id="realitySummary" class="reality-summary"></dl>
   <fieldset id="realityFields">
-    <label>Profile input <select id="realityMode"><option value="manual">Manual</option><option value="link">VLESS link</option></select></label>
-    <div id="realityManual" class="reality-fields">
-      <label>Server address<input name="address" placeholder="exit.example.com" maxlength="253" required></label>
-      <label>Port<input name="port" type="number" min="1" max="65535" value="443" required></label>
-      <label class="reality-wide">UUID<input name="uuid" type="password" maxlength="36" required></label>
-      <label>Server name (SNI)<input name="sni" placeholder="www.example.com" maxlength="253" required></label>
-      <label>Fingerprint<select name="fingerprint"><option>chrome</option><option>firefox</option><option>safari</option><option>edge</option><option>ios</option><option>android</option></select></label>
-      <label class="reality-wide">REALITY public key<input name="publicKey" maxlength="43" required></label>
-      <label>Short ID<input name="shortId" maxlength="16"></label>
-      <label>SpiderX<input name="spiderX" placeholder="/" maxlength="256"></label>
-    </div>
-    <div id="realityLinkBox" class="reality-fields hidden"><label class="reality-wide">VLESS link<input name="link" type="password" placeholder="vless://..." maxlength="8192" disabled required></label></div>
+    <div class="reality-fields"><label class="reality-wide">VLESS link<input name="link" type="password" placeholder="vless://..." maxlength="8192" required></label></div>
   </fieldset>
   <div class="reality-toolbar"><button id="realityEdit" type="button" class="ghost" aria-controls="realityFields">Edit profile</button><button id="realitySave" type="submit" class="primary">Save profile</button><button id="realityDelete" type="button" class="ghost danger">Delete profile</button></div>
 </form>
-<div class="relay-ops"><div class="relay-op-row"><div><strong>Tunnel</strong><span id="relayTunnelLabel"></span></div><div class="relay-op-actions"><button class="ghost relay-action" data-action="relay-restart">Restart</button><label class="switch relay-switch" title="Toggle tunnel"><input type="checkbox" id="RELAY_TUNNEL"><span class="slider"></span></label></div></div><div class="relay-op-row"><div><strong>Route</strong></div><label class="switch relay-switch" title="Toggle route"><input type="checkbox" id="RELAY_ROUTE"><span class="slider"></span></label></div></div>
+</div>
+<div class="relay-ops"><div class="relay-op-row"><div><strong>Tunnel</strong><span id="relayTunnelLabel"></span></div><div class="relay-op-actions"><button class="ghost relay-action" data-action="relay-restart">Restart</button><label class="switch relay-switch" title="Toggle tunnel"><input type="checkbox" id="RELAY_TUNNEL" aria-label="Toggle tunnel"><span class="slider"></span></label></div></div><div class="relay-op-row"><div><strong>Route</strong><span>Traffic forwarding</span></div><label class="switch relay-switch" title="Toggle route"><input type="checkbox" id="RELAY_ROUTE" aria-label="Toggle route"><span class="slider"></span></label></div></div>
 <style>
+#relayTab .relay-toolbar{display:grid;grid-template-columns:minmax(280px,1fr) minmax(390px,1.4fr);gap:16px;align-items:center;margin:0 0 14px;padding:16px 20px;border:1px solid #263b54;border-radius:14px;background:linear-gradient(120deg,#172b42,#101c30 70%);box-shadow:inset 0 1px 0 #ffffff0a}
+#relayTab .relay-overview{display:flex;align-items:center;justify-content:space-between;gap:16px;min-width:0}
+#relayTab .relay-overview-copy{min-width:0}#relayTab .relay-overview h1{margin:0 0 4px;font-size:25px;line-height:1.2}#relayTab .relay-overview p{margin:0;color:#a8bfd8;font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+#relayTab .relay-master-control{display:flex;align-items:center;flex-shrink:0}
+#relayTab .relay-protocols{display:flex;flex-wrap:nowrap;gap:5px;padding:5px;margin:0;min-width:0;overflow-x:auto;border:1px solid #25364e;border-radius:12px;background:#091422;scrollbar-width:thin}
+#relayTab .relay-protocols button{flex:1 0 auto;min-height:40px;padding:9px 14px;border:1px solid transparent;border-radius:8px;color:#a8b8cb;font-size:14px;white-space:nowrap;transition:background .16s,border-color .16s,color .16s}
+#relayTab .relay-protocols button.active{color:#eefcf7;background:#17382f;border-color:#2b6b56;box-shadow:inset 0 1px 0 #ffffff0b}
+#relayTab .relay-protocols button:focus-visible,#relayTab .relay-select-btn:focus-visible,#relayTab .relay-import button:focus-visible{outline:2px solid #73c8ff;outline-offset:2px}
+#relayTab .relay-config-surface{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2fr);gap:14px 18px;align-items:center;padding:16px 20px;border:1px solid #26364e;border-radius:14px;background:#0c1829}
+#relayTab .relay-profile-head{margin:0;min-width:0}#relayTab .relay-profile-head strong{font-size:18px}#relayTab .relay-profile-head span{color:#9fb1c8;font-size:13px}
+#relayTab .relay-select-btn{min-height:42px;padding:9px 14px;font-size:14px}#relayTab .relay-import{gap:10px}#relayTab .relay-import input[type=file]{min-height:44px;padding:7px;border:1px solid #2c3c52;border-radius:9px;background:#091320;color:#aabbd1;font-size:14px}
+#relayTab .relay-import input[type=file]::file-selector-button{margin-right:11px;padding:7px 10px;border:1px solid #344b65;border-radius:6px;background:#1b2d43;color:#e7f0fd;font:inherit;font-weight:700;cursor:pointer}
+#relayTab .relay-import button{min-height:42px;padding:9px 12px;font-size:14px}#relayTab .reality-panel{grid-column:1/-1;border-top:1px solid #26364e;padding:14px 0 0}
+#relayTab .relay-ops{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}#relayTab .relay-op-row{min-width:0;align-items:center;min-height:70px;padding:12px 14px;border-radius:12px;background:#0c1829;box-shadow:none}
+#relayTab .relay-op-row strong{font-size:15px}#relayTab .relay-op-row span:not(.slider){font-size:12px}#relayTab .relay-op-actions{min-width:0;gap:12px}#relayTab .relay-op-actions button{padding:9px 12px;font-size:14px}
+@media(max-width:1000px){#relayTab .relay-toolbar{grid-template-columns:1fr}#relayTab .relay-config-surface{grid-template-columns:1fr}}
+@media(max-width:650px){#relayTab .relay-toolbar{padding:16px}#relayTab .relay-config-surface{padding:15px}#relayTab .relay-ops{grid-template-columns:1fr}#relayTab .relay-op-actions{align-self:center}#relayTab .relay-import input[type=file]{flex-basis:100%}#relayTab .relay-import button{flex:1 1 auto}}
+@media(prefers-reduced-motion:reduce){#relayTab .relay-protocols button{transition:none}}
 .relay-import{min-width:0;width:100%}.relay-import input[type=file]{width:100%;min-width:0}
 .relay-status-grid>.relay-card{min-width:0;border-radius:8px;box-shadow:none}
 .relay-status-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
@@ -1504,28 +1514,16 @@ $('relayRefreshBtn').addEventListener('click',()=>refreshRelayStatus(true,true))
 $('relayLogsBtn').addEventListener('click',async()=>{try{const data=await api(API_BASE+'/relay/'+relayView+'/logs');$('relayRuntimeLogs').textContent=data.logs||'No logs';$('relayLogsDetails').hidden=false;$('relayLogsDetails').open=true}catch(error){toast(error.message)}});
 setInterval(()=>{if(document.hidden||$('relayTab').classList.contains('hidden'))return;refreshRelayStatus()},2000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!$('relayTab').classList.contains('hidden'))refreshRelayStatus(true)});
-function renderRealityInput(){
-  const link=$('realityMode').value==='link';
-  $('realityManual').classList.toggle('hidden',link);
-  $('realityLinkBox').classList.toggle('hidden',!link);
-  $('realityManual').querySelectorAll('input,select').forEach(el=>el.disabled=link);
-  $('realityLinkBox').querySelector('input').disabled=!link;
-}
-$('realityMode').addEventListener('change',renderRealityInput);
 $('realityEdit').addEventListener('click',()=>{
   realityEditing=!realityEditing;
-  const form=$('realityForm');form.reset();renderRealityInput();
-  if(realityEditing){
-    const ep=state.relay?.profiles?.reality?.endpoint||{};
-    for(const key of ['address','port','sni','fingerprint'])if(ep[key])form.elements.namedItem(key).value=ep[key];
-  }
+  $('realityForm').reset();
   renderRelay();
 });
 $('realityForm').addEventListener('submit',async(e)=>{
   e.preventDefault();if(relayBusy)return;
-  const form=Object.fromEntries(new FormData(e.target));const payload=form.link?{link:form.link}:{profile:{...form,port:Number(form.port)}};
+  const payload={link:new FormData(e.target).get('link')};
   relayBusy=true;renderRelay();
-  try{const data=await api(API_BASE+'/relay/reality/profile',{method:'POST',body:JSON.stringify(payload)});state.relay=data.relay;e.target.reset();renderRealityInput();realityEditing=false;$('realityTestResult').textContent='';toast('Xray profile saved')}
+  try{const data=await api(API_BASE+'/relay/reality/profile',{method:'POST',body:JSON.stringify(payload)});state.relay=data.relay;e.target.reset();realityEditing=false;$('realityTestResult').textContent='';toast('Xray profile saved')}
   catch(error){toast(error.message)}finally{relayBusy=false;renderRelay()}
 });
 $('realityDelete').addEventListener('click',async()=>{if(!confirm('Delete this Xray profile?'))return;try{await relayRequest('relay-delete-config','reality');toast('Xray profile deleted')}catch{}});
