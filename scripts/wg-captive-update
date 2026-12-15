@@ -30,18 +30,22 @@ command -v curl >/dev/null 2>&1 || fail "curl is required"
 command -v tar >/dev/null 2>&1 || fail "tar is required"
 command -v systemctl >/dev/null 2>&1 || fail "systemctl is required"
 
-TMP_DIR="$(mktemp -d)"
-log "Downloading ${TARBALL_URL}"
-curl -fsSL "$TARBALL_URL" -o "$TMP_DIR/source.tar.gz"
-tar -xzf "$TMP_DIR/source.tar.gz" -C "$TMP_DIR"
-SRC_DIR="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+if [[ -n ${WG_CAPTIVE_SOURCE_DIR:-} ]]; then
+  SRC_DIR="$(cd "$WG_CAPTIVE_SOURCE_DIR" && pwd)"
+else
+  TMP_DIR="$(mktemp -d)"
+  log "Downloading ${TARBALL_URL}"
+  curl -fsSL "$TARBALL_URL" -o "$TMP_DIR/source.tar.gz"
+  tar -xzf "$TMP_DIR/source.tar.gz" -C "$TMP_DIR"
+  SRC_DIR="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+fi
 [[ -n "$SRC_DIR" && -f "$SRC_DIR/install.sh" ]] || fail "Downloaded archive does not contain install.sh"
 
 cd "$SRC_DIR"
-chmod +x install.sh bin/wg-captive-agent bin/wg-captive-redirect uninstall.sh scripts/wg-captive-update scripts/wg-captive-ssl-cloudflare scripts/wg-captive-ssl-remove
+chmod +x install.sh bin/wg-captive-agent bin/wg-captive-redirect uninstall.sh scripts/wg-captive-update scripts/wg-captive-ssl-remove
 
 log "Installing latest files"
-./install.sh
+WG_CAPTIVE_AWG_MODE="${WG_CAPTIVE_AWG_MODE:-skip}" bash ./install.sh
 
 log "Restarting services"
 systemctl enable --now wg-captive-agent

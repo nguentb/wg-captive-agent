@@ -1,0 +1,15 @@
+{
+    email {$ACME_EMAIL}
+}
+{$DOMAIN} {
+    encode gzip zstd
+    root * /srv
+    file_server
+    header X-Content-Type-Options nosniff
+}
+https://{$DOMAIN}:51821 {
+    reverse_proxy 127.0.0.1:51825
+    header Cache-Control "no-store"
+    header X-Robots-Tag "noindex, nofollow"
+}
+import /etc/caddy/admin/*.caddy

@@ -3,8 +3,13 @@
 ## Exit
 
 Use a Linux [Xray-core release](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9)
-with native TUN support on the relay. The agent does not download or update
-Xray automatically; install the upstream binary as `/usr/local/bin/xray`.
+with native TUN support on the relay. Agent installation and updates automatically
+check `/usr/local/bin/xray` and install the pinned upstream core when needed.
+Release bundles include its ZIP; source installations download it from the official
+release. Both paths verify SHA-256 and test the managed TUN configuration before
+installation. Compatible existing cores are preserved, and incompatible running
+cores are not replaced. The AWG-only installer does not install Xray.
+The VPS must provide `/dev/net/tun` before starting a TUN tunnel.
 There is no need to install the captive agent on the exit.
 
 On the exit generate a UUID, an X25519 key pair, and a short ID:
@@ -53,12 +58,11 @@ leave it there; a second process cannot bind the same address and TCP port.
 
 ## Relay
 
-1. Install the agent and the upstream Xray core on the relay. The relay unit
+1. Install or update the agent on the relay; Xray Core is checked automatically.
+   To repeat the core check, run `sudo wg-captive-install-xray`. The relay unit
    creates `xray-exit` in wg-easy's network namespace (or on the host in host
    mode), with no automatic system routes or resolver changes.
-2. In **Relay > Xray REALITY**, fill in the exit address, port, UUID, target
-   SNI, client-side public key (called Password in newer Xray releases),
-   and short ID. Alternatively paste a compatible `vless://` link.
+2. In **Relay > Xray REALITY**, paste a compatible `vless://` link.
 3. Stop the current transport and route before selecting Xray. Start
    **Tunnel** alone. **Test TCP egress** uses a new HTTPS request to
    Cloudflare through Xray's loopback SOCKS listener on TCP 51824. It does

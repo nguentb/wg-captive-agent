@@ -1,0 +1,76 @@
+name: Publish relay/captive bundle
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source scripts/bundle.env
+          echo "tag=$RELAY_BUNDLE_RELEASE" >> "$GITHUB_OUTPUT"
+          if gh release view "$RELAY_BUNDLE_RELEASE" --json isDraft --jq .isDraft > /tmp/is-draft; then
+            test "$(cat /tmp/is-draft)" = true || { echo 'Published bundles are immutable; bump RELAY_BUNDLE_RELEASE.'; exit 1; }
+          else
+            gh release create "$RELAY_BUNDLE_RELEASE" --target "$GITHUB_SHA" --draft --title "$RELAY_BUNDLE_RELEASE" --notes 'Relay/captive code, webfake, wg-easy v14 and Caddy images in one download. Upstream licenses included.'
+          fi
+  build:
+    needs: draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Validate and build vendored WG
+        run: |
+          source scripts/bundle.env
+          node --test tests/*.test.js
+          bash tests/install-menu.test.sh
+          bash tests/captive-sync.test.sh
+          bash tests/relay-errors.test.sh
+          sudo --preserve-env bash tests/install-download.test.sh
+          echo "$WG_SOURCE_ARCHIVE_SHA256  vendor/wg-easy-v14-source.tar.gz" | sha256sum -c -
+          mkdir -p .build/wg
+          tar -xzf vendor/wg-easy-v14-source.tar.gz -C .build/wg
+          docker buildx build --platform linux/${{ matrix.arch }} --load --tag "$WG_LOCAL_IMAGE" --label "org.opencontainers.image.revision=$WG_SOURCE_COMMIT" --label org.opencontainers.image.licenses=CC-BY-NC-SA-4.0 .build/wg
+          docker pull --platform linux/${{ matrix.arch }} "$CADDY_IMAGE"
+          docker run --rm --entrypoint bash --mount "type=bind,source=$PWD,target=/src,readonly" "$WG_LOCAL_IMAGE" /src/tests/caddy-ssl.test.sh
+          docker run --rm --entrypoint bash --mount "type=bind,source=$PWD,target=/src,readonly" "$WG_LOCAL_IMAGE" /src/tests/xray-install.test.sh
+      - name: Verify native WireGuard and Caddy proxy
+        if: matrix.arch == 'amd64'
+        env:
+          CI: 'true'
+        run: |
+          sudo modprobe wireguard
+          bash tests/wg-bundle-smoke.sh
+      - name: Package and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source scripts/bundle.env
+          bash scripts/package-relay.sh '${{ matrix.arch }}'
+          docker run --rm --entrypoint bash --mount "type=bind,source=$PWD,target=/src,readonly" --mount "type=bind,source=$PWD/dist,target=/bundle,readonly" "$WG_LOCAL_IMAGE" /src/tests/packaged-relay.test.sh '/bundle/relay-bundle-linux-${{ matrix.arch }}.tar.gz'
+          gh release upload "$RELAY_BUNDLE_RELEASE" dist/*.tar.gz dist/*.sha256 --clobber
+  publish:
+    needs: [draft, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit '${{ needs.draft.outputs.tag }}' --draft=false

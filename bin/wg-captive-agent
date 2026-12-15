@@ -48,6 +48,7 @@ XRAY_BIN="${XRAY_BIN:-/usr/local/bin/xray}"
 RELAY_AMNEZIAWG_CONF="${RELAY_AMNEZIAWG_CONF:-/etc/wg-captive-relay-awg.conf}"
 RELAY_WG_EXIT_IF="$RELAY_EXIT_IF"
 RELAY_LOCK_FILE="${RELAY_LOCK_FILE:-/run/wg-captive-agent/relay.lock}"
+CAPTIVE_LOCK_FILE="${CAPTIVE_LOCK_FILE:-/run/wg-captive-agent/captive.lock}"
 CAPTIVE_MARK="${CAPTIVE_MARK:-0x19}"
 CAPTIVE_MARK_PRIORITY="${CAPTIVE_MARK_PRIORITY:-1000}"
 RELAY_MARK="${RELAY_MARK:-0x20}"
@@ -386,7 +387,7 @@ relay_tunnel_up() {
     return
   fi
   relay_copy_conf || return 1
-  relay_wg_exec "wg-quick down '$RELAY_EXIT_IF' 2>/dev/null || true"
+  relay_wg_exec "wg-quick down '$RELAY_EXIT_IF' 2>/dev/null || ! ip link show '$RELAY_EXIT_IF' >/dev/null 2>&1" || return 1
   relay_wg_exec "wg-quick up '$RELAY_EXIT_IF'" || return 1
   echo "relay_tunnel: up"
 }
@@ -401,7 +402,7 @@ relay_tunnel_down() {
     echo "relay_tunnel: down"
     return
   fi
-  relay_wg_exec "wg-quick down '$RELAY_EXIT_IF' 2>/dev/null || true"
+  relay_wg_exec "wg-quick down '$RELAY_EXIT_IF' 2>/dev/null || ! ip link show '$RELAY_EXIT_IF' >/dev/null 2>&1" || return 1
   echo "relay_tunnel: down"
 }
 
@@ -658,7 +659,7 @@ relay_status() {
   relay_exec "iptables -S WG_RELAY 2>/dev/null || true"
 }
 extract_ips() {
-  grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | awk '
+  { grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' || [[ $? == 1 ]]; } | awk '
     function valid(ip, parts, i) {
       split(ip, parts, ".")
       for (i = 1; i <= 4; i++) {
@@ -672,32 +673,42 @@ extract_ips() {
 fetch_expired_ips() {
   if [[ -n "$EXPIRED_URL" ]]; then
     if [[ -n "$API_TOKEN" ]]; then
-      curl -fsS -H "Authorization: Bearer ${API_TOKEN}" "$EXPIRED_URL" | extract_ips
+      curl -fsS --connect-timeout 5 --max-time 15 -H "Authorization: Bearer ${API_TOKEN}" "$EXPIRED_URL" | extract_ips
     else
-      curl -fsS "$EXPIRED_URL" | extract_ips
+      curl -fsS --connect-timeout 5 --max-time 15 "$EXPIRED_URL" | extract_ips
     fi
     return
   fi
 
-  if [[ -f "$STATE_DB" && -x "$(command -v sqlite3 2>/dev/null || true)" ]]; then
+  if [[ -f "$STATE_DB" ]]; then
+    command -v sqlite3 >/dev/null 2>&1 || return 1
     sqlite3 -noheader "$STATE_DB" "SELECT ip FROM client_state WHERE disabled=1 OR (expired_at IS NOT NULL AND expired_at != '') ORDER BY ip;" 2>/dev/null | extract_ips
     return
   fi
 
-  true
+  if [[ -f "$EXPIRED_FILE" ]]; then
+    extract_ips < "$EXPIRED_FILE"
+    return
+  fi
+  echo 'wg-captive-agent: no expired-client data source available' >&2
+  return 1
 }
 sync_ipset() {
-  local tmp_set="${IPSET_NAME}_next"
+  local tmp_set="${IPSET_NAME}_next" entries ip
+  if ! entries="$(fetch_expired_ips)"; then
+    echo 'wg-captive-agent: failed to read expired clients; existing ipset preserved' >&2
+    return 1
+  fi
 
-  ips create "$IPSET_NAME" hash:ip -exist
-  ips create "$tmp_set" hash:ip -exist
-  ips flush "$tmp_set"
+  ips create "$IPSET_NAME" hash:ip -exist || return 1
+  ips create "$tmp_set" hash:ip -exist || return 1
+  ips flush "$tmp_set" || return 1
 
   while IFS= read -r ip; do
-    [[ -n "$ip" ]] && ips add "$tmp_set" "$ip" -exist
-  done < <(fetch_expired_ips)
+    [[ -z "$ip" ]] || ips add "$tmp_set" "$ip" -exist || return 1
+  done <<< "$entries"
 
-  ips swap "$tmp_set" "$IPSET_NAME"
+  ips swap "$tmp_set" "$IPSET_NAME" || return 1
   ips destroy "$tmp_set" >/dev/null 2>&1 || true
 }
 
@@ -851,25 +862,34 @@ status() {
   ipt -S "$FILTER_CHAIN" 2>/dev/null || true
 }
 
-sync_once() {
+sync_once() (
+  install -d -m 0755 "$(dirname "$CAPTIVE_LOCK_FILE")" || return 1
+  exec 7>"$CAPTIVE_LOCK_FILE"
+  flock -w 5 7 || return 1
   db_load_runtime_config
   require_root
   require_config
   ensure_tools
   ensure_firewall
-  sync_ipset
+  sync_ipset || return 1
   (
     relay_acquire_lock sync || exit "$?"
     db_load_runtime_config
-    sync_blocked_dest_ipset
+    sync_blocked_dest_ipset || exit 1
   )
-}
+)
 
 run_loop() {
-  sync_once
+  local result
   while true; do
+    # A transient data/namespace error must not exit the daemon and invoke
+    # systemd's ExecStopPost cleanup, which removes the captive firewall.
+    set +e
+    (set -e; sync_once)
+    result=$?
+    set -e
+    if (( result != 0 )); then echo 'wg-captive-agent: sync failed; retrying without cleanup' >&2; fi
     sleep "$SYNC_INTERVAL"
-    sync_once
   done
 }
 

@@ -15,6 +15,9 @@ relay_copy_conf() { :; }
 relay_wg_exec() { [[ "$1" != *' up '* ]]; }
 if relay_tunnel_up > "$test_dir/log" 2>&1; then echo 'failed wg-quick up accepted' >&2; exit 1; fi
 if grep -q '^relay_tunnel: up$' "$test_dir/log"; then echo 'false success printed' >&2; exit 1; fi
+relay_wg_exec() { return 1; }
+if relay_tunnel_down > "$test_dir/log" 2>&1; then echo 'Failed WireGuard stop accepted' >&2; exit 1; fi
+if grep -q '^relay_tunnel: down$' "$test_dir/log"; then echo 'False stop success printed' >&2; exit 1; fi
 systemctl() { return 1; }
 db_write_relay_conf() { :; }
 awg() { :; }

@@ -15,11 +15,19 @@ node --check web/amnezia-config.js
 node --check web/relay-probe.js
 node --check web/relay-history.js
 node --check web/blocked-audit.js
+node --check web/caddy-config.js
+node --check web/xray-preflight.js
+bash -n scripts/install-xray-core.sh
+bash -n scripts/fetch-xray-core.sh
+bash -n scripts/wg-captive-ssl-caddy
 node --check scripts/detect-server-ip.js
 bash -n bin/wg-captive-blocklog
 for script in bin/wg-captive-agent bin/wg-captive-redirect bin/wg-captive-amneziawg bin/wg-captive-watchdog scripts/install-amneziawg.sh scripts/remove-legacy-xray.sh scripts/remove-legacy-openvpn.sh; do
   bash -n "$script"
 done
+
+# Validate/install the core before replacing agent files or stopping services.
+bash scripts/install-xray-core.sh
 
 # Prepare AWG before replacing agent files or stopping existing services.
 case "${WG_CAPTIVE_AWG_MODE:-kernel}" in
@@ -85,11 +93,13 @@ install -m 0755 bin/wg-captive-reality /usr/local/sbin/wg-captive-reality
 install -m 0755 bin/wg-captive-watchdog /usr/local/sbin/wg-captive-watchdog
 install -m 0755 bin/wg-captive-blocklog /usr/local/sbin/wg-captive-blocklog
 install -m 0755 scripts/install-amneziawg.sh /usr/local/bin/wg-captive-install-amneziawg
+install -m 0755 scripts/install-xray-core.sh /usr/local/bin/wg-captive-install-xray
 install -m 0755 scripts/wg-captive-update /usr/local/bin/wg-captive-update
-install -m 0755 scripts/wg-captive-ssl-cloudflare /usr/local/bin/wg-captive-ssl-cloudflare
+install -m 0755 scripts/wg-captive-ssl-caddy /usr/local/bin/wg-captive-ssl-caddy
 install -m 0755 scripts/wg-captive-ssl-remove /usr/local/bin/wg-captive-ssl-remove
 ln -sf /usr/local/bin/wg-captive-update /usr/local/bin/captive_update
-ln -sf /usr/local/bin/wg-captive-ssl-cloudflare /usr/local/bin/captive_ssl_cloudflare
+rm -f /usr/local/bin/wg-captive-ssl-cloudflare /usr/local/bin/captive_ssl_cloudflare
+ln -sf /usr/local/bin/wg-captive-ssl-caddy /usr/local/bin/captive_ssl_caddy
 ln -sf /usr/local/bin/wg-captive-ssl-remove /usr/local/bin/captive_ssl_remove
 install -d -m 0755 /usr/local/lib/wg-captive-agent
 install -d -m 0755 /var/backups/wg-captive
@@ -98,10 +108,14 @@ install -m 0755 web/wg-captive-admin.js /usr/local/lib/wg-captive-agent/wg-capti
 install -m 0644 web/relay-config.js /usr/local/lib/wg-captive-agent/relay-config.js
 install -m 0644 web/backup-upload.js /usr/local/lib/wg-captive-agent/backup-upload.js
 install -m 0644 web/reality-config.js /usr/local/lib/wg-captive-agent/reality-config.js
+install -m 0644 web/xray-preflight.js /usr/local/lib/wg-captive-agent/xray-preflight.js
+install -m 0644 scripts/xray-core.env /usr/local/lib/wg-captive-agent/xray-core.env
+install -m 0755 scripts/fetch-xray-core.sh /usr/local/lib/wg-captive-agent/fetch-xray-core.sh
 install -m 0644 web/amnezia-config.js /usr/local/lib/wg-captive-agent/amnezia-config.js
 install -m 0644 web/relay-probe.js /usr/local/lib/wg-captive-agent/relay-probe.js
 install -m 0644 web/relay-history.js /usr/local/lib/wg-captive-agent/relay-history.js
 install -m 0644 web/blocked-audit.js /usr/local/lib/wg-captive-agent/blocked-audit.js
+install -m 0644 web/caddy-config.js /usr/local/lib/wg-captive-agent/caddy-config.js
 
 if [[ ! -f /etc/wg-captive-expired.txt ]]; then
   install -m 0644 examples/wg-captive-expired.txt /etc/wg-captive-expired.txt

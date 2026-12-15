@@ -1,0 +1,52 @@
+name: wg-captive-relay
+services:
+  wg-easy:
+    image: local/wg-captive-easy:14-bundle1
+    pull_policy: never
+    container_name: wg-easy
+    restart: unless-stopped
+    environment:
+      WG_HOST: ${WG_HOST:?}
+      PASSWORD_HASH: ${PASSWORD_HASH:?}
+      WG_PORT: ${WG_PORT:-51820}
+      WG_CONFIG_PORT: ${WG_PORT:-51820}
+      WG_DEFAULT_ADDRESS: ${WG_DEFAULT_ADDRESS:-10.8.0.x}
+      WG_DEFAULT_DNS: ${WG_DEFAULT_DNS:-9.9.9.9}
+      WG_ALLOWED_IPS: 0.0.0.0/0,::/0
+      PORT: ${PORT:-51821}
+      WEBUI_HOST: 0.0.0.0
+      LANG: ${LANG:-en}
+      UI_TRAFFIC_STATS: "true"
+    volumes:
+      - wireguard:/etc/wireguard
+      - /lib/modules:/lib/modules:ro
+    ports:
+      - "${WG_PORT:-51820}:${WG_PORT:-51820}/udp"
+      - "127.0.0.1:51825:${PORT:-51821}/tcp"
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv4.conf.all.src_valid_mark: "1"
+    healthcheck:
+      test: [CMD-SHELL, 'wg show wg0 listen-port | grep -qx "$$WG_PORT"']
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 10s
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?}
+      ACME_EMAIL: ${ACME_EMAIL:?}
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./site:/srv:ro
+      - ./caddy-admin:/etc/caddy/admin:ro
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  wireguard:
+  caddy_data:
+  caddy_config:

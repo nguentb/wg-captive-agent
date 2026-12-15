@@ -21,9 +21,10 @@ async function main() {
   let auditRequests = 0;
   let blockEnabled = preview;
   let historyData = null;
+  let awgAvailable = preview;
   const health = () => watchdogHealth && relay.tunnel_up ? { ...watchdogHealth, protocol: relay.protocol } : { protocol: relay.protocol, available: false, enabled: false };
   const history = () => historyData?.protocol === relay.protocol ? historyData : { protocol: relay.protocol, available: false, supported: relay.protocol !== 'reality' };
-  const snapshot = () => ({ ...relay, runtime: api.relayRuntime(relay.status), health: health(), history: history() });
+  const snapshot = () => ({ ...relay, available_protocols: awgAvailable ? ['wireguard','amneziawg','reality'] : ['wireguard','reality'], runtime: api.relayRuntime(relay.status), health: health(), history: history() });
   if (preview) {
     const now = Math.floor(Date.now() / 1000);
     relay.tunnel_up = relay.tunnel_running = relay.route_enabled = true;
@@ -138,6 +139,13 @@ async function main() {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.getByRole("button", { name: "Relay", exact: true }).click();
+    await page.waitForFunction(()=>document.querySelector('#relayProfileTitle').textContent.length>0);
+    assert.equal(await page.locator('[data-relay-protocol="amneziawg"]').isVisible(),false);
+    assert.equal(await page.getByRole('tab').count(),2);
+    await page.screenshot({path:path.resolve('.artifacts/relay-without-awg.png'),fullPage:true,animations:'disabled'});
+    awgAvailable=true;
+    await page.getByRole("button", { name: "Relay", exact: true }).click();
+    await page.waitForFunction(()=>!document.querySelector('[data-relay-protocol="amneziawg"]').hidden);
     await page.getByRole("tab", { name: "AmneziaWG UDP" }).click();
     await page.getByRole("button", { name: "Use this tunnel" }).click();
     await page.waitForFunction(() => document.querySelector("#relaySelectBtn").textContent === "Selected");
@@ -275,7 +283,6 @@ async function main() {
 
     await page.getByRole("tab", { name: "Xray REALITY" }).click();
     assert.equal(await page.locator("#relayFilePanel").isVisible(), false);
-    await page.getByLabel("Profile input").selectOption("link");
     await page.getByLabel("VLESS link", { exact: true }).fill("vless://01381da5-93c4-424b-92c0-5093d70e07bc@exit.example.com:8443?security=reality&flow=xtls-rprx-vision&sni=www.example.com&pbk=" + Buffer.alloc(32,9).toString("base64url") + "&sid=1234");
     await page.getByRole("button", { name: "Save profile" }).click();
     await page.waitForFunction(() => document.querySelector("#realitySummary").textContent.includes("exit.example.com"));
@@ -284,7 +291,8 @@ async function main() {
     await page.waitForFunction(() => document.querySelector("#relaySelectBtn").textContent === "Selected");
     await page.screenshot({ path: path.resolve(".artifacts/reality-desktop.png"), fullPage: true, animations: "disabled" });
     await page.getByRole("button", { name: "Edit profile" }).click();
-    assert.equal(await page.getByLabel("Server address").inputValue(), "exit.example.com");
+    assert.equal(await page.getByLabel("VLESS link", { exact: true }).isVisible(), true);
+    assert.equal(await page.getByLabel("VLESS link", { exact: true }).inputValue(), "");
     await page.getByRole("button", { name: "Cancel edit" }).click();
     await page.locator("label:has(#RELAY_TUNNEL)").click();
     await page.getByRole("button", { name: "Test TCP egress" }).click();

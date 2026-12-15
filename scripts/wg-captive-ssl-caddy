@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+export AGENT_ENV_FILE="${AGENT_ENV_FILE:-/etc/wg-captive-agent.env}"
+export CADDY_STATE_FILE="${CADDY_STATE_FILE:-/etc/wg-captive-caddy.json}"
+helper="${CADDY_CONFIG_HELPER:-/usr/local/lib/wg-captive-agent/caddy-config.js}"
+image=caddy:2.11.9-alpine
+domain= email= public_port=51822 upstream_port=51824
+die() { echo "[wg-captive caddy] ERROR: $*" >&2; exit 1; }
+if [[ ${1:-} == --help ]]; then
+  echo 'Usage: sudo captive_ssl_caddy [--domain DOMAIN --email EMAIL] [--public-port 51822 --upstream-port 51824]'
+  echo 'Caddy obtains/renews certificates automatically. DNS must point to this VPS; TCP/80 and TCP/443 must be reachable.'
+  exit 0
+fi
+[[ $EUID == 0 ]] || die 'Run with sudo'
+[[ -f $AGENT_ENV_FILE && -f $helper ]] || die 'Install/update captive agent first'
+while (( $# )); do
+  [[ $# -ge 2 ]] || die 'Missing option value'
+  case "$1" in --domain) domain=$2 ;; --email) email=$2 ;; --public-port) public_port=$2 ;; --upstream-port) upstream_port=$2 ;; *) die "Unknown option: $1" ;; esac
+  shift 2
+done
+if [[ -f /etc/wg-captive-ssl-cloudflare.env ]]; then
+  die 'Remove legacy nginx SSL first; see docs/remove-legacy-ssl.md. No nginx services or sites were changed.'
+fi
+[[ -n $domain ]] || read -r -p 'Admin SSL domain: ' domain
+[[ -n $email ]] || read -r -p 'SSL email: ' email
+work="$(mktemp -d)"
+changed=0
+cleanup() {
+  local status=$?
+  if (( status != 0 && changed == 1 )); then
+    if [[ -f $work/admin.caddy ]]; then cp "$work/admin.caddy" "$stack/caddy-admin/admin.caddy"; else rm -f "$stack/caddy-admin/admin.caddy"; fi
+    compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || compose up -d --no-deps --force-recreate caddy >/dev/null 2>&1 || true
+    install -m 0600 "$work/agent.env" "$AGENT_ENV_FILE"
+    if [[ -f $work/state ]]; then install -m 0600 "$work/state" "$CADDY_STATE_FILE"; else rm -f "$CADDY_STATE_FILE"; fi
+    systemctl restart wg-captive-admin || true
+    echo 'Caddy setup failed; previous admin configuration restored.' >&2
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+node "$helper" site "$domain" "$email" "$public_port" "$upstream_port" > "$work/new-admin.caddy"
+stack="${WG_CAPTIVE_CADDY_STACK:-$(node "$helper" state stack)}"
+[[ -n $stack ]] || stack=/opt/wg-captive-caddy
+[[ $stack == /* && $stack != / && ! -L $stack ]] || die 'Invalid Caddy directory'
+command -v docker >/dev/null || die 'Docker is required for managed Caddy; install Docker first'
+docker compose version >/dev/null || die 'Docker Compose v2 is required'
+if [[ -f $stack/compose.yml ]]; then
+  grep -qF '/etc/caddy/admin/*.caddy' "$stack/Caddyfile" || die 'Existing Caddyfile is not managed by this tool; no files replaced'
+  if grep -q '^name: wg-captive-relay' "$stack/compose.yml"; then
+    [[ $public_port != 80 && $public_port != 443 && $public_port != 51821 && $public_port != 51825 ]] || die 'Ports 80/443 belong to webfake; 51821/51825 belong to WG. Choose a separate admin port'
+    [[ $upstream_port != 51821 && $upstream_port != 51825 ]] || die 'Admin backend cannot use a WG panel port'
+  fi
+else
+  [[ ! -e $stack/compose.yml && ! -e $stack/Caddyfile ]] || die 'Unmanaged files exist in Caddy directory'
+  install -d -m 0700 "$stack"
+  cat > "$stack/compose.yml" <<'YAML'
+name: wg-captive-caddy
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-admin:/etc/caddy/admin:ro
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  caddy_data:
+  caddy_config:
+YAML
+  printf '{\n email %s\n}\nimport /etc/caddy/admin/*.caddy\n' "$email" > "$stack/Caddyfile"
+fi
+compose() { docker compose --project-directory "$stack" -f "$stack/compose.yml" "$@"; }
+if [[ -f $stack/.env ]]; then set -a; source "$stack/.env"; set +a; fi
+owned="$(compose ps -q caddy)"
+current_port="$(node "$helper" env ADMIN_PORT)"; current_port=${current_port:-51822}
+for port in 80 443 "$public_port" "$upstream_port"; do
+  [[ -z $(ss -H -ltn "sport = :$port") ]] && continue
+  if [[ $port == "$upstream_port" ]]; then
+    [[ $port == "$current_port" ]] && systemctl is-active --quiet wg-captive-admin && continue
+    die "Private admin TCP/$port is occupied by another service"
+  fi
+  [[ -n $owned ]] && continue
+  [[ $port == "$current_port" ]] && systemctl is-active --quiet wg-captive-admin && continue
+  die "TCP/$port is occupied. Migrate nginx/other proxies explicitly; they will not be stopped automatically."
+done
+docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
+install -d -m 0755 "$stack/caddy-admin"
+cp "$AGENT_ENV_FILE" "$work/agent.env"
+[[ ! -f $CADDY_STATE_FILE ]] || cp "$CADDY_STATE_FILE" "$work/state"
+[[ ! -f $stack/caddy-admin/admin.caddy ]] || cp "$stack/caddy-admin/admin.caddy" "$work/admin.caddy"
+changed=1
+install -m 0644 "$work/new-admin.caddy" "$stack/caddy-admin/admin.caddy"
+compose config --quiet
+compose run --rm --no-deps --entrypoint caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+node "$helper" apply "$stack" "$domain" "$email" "$public_port" "$upstream_port"
+systemctl restart wg-captive-admin
+code="$(curl --noproxy '*' --silent --output /dev/null --write-out '%{http_code}' --max-time 5 "http://127.0.0.1:$upstream_port/login")"
+[[ $code == 200 || $code == 303 ]] || { echo "Admin HTTP health check failed: $code" >&2; false; }
+compose up -d --no-deps caddy
+compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+compose exec -T caddy caddy version >/dev/null
+changed=0
+echo "Admin HTTPS: https://$domain:$public_port"
+echo 'Caddy manages certificates automatically. Allow TCP/80, TCP/443 and the public admin port; WireGuard/captive rules are unchanged.'

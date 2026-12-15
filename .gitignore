@@ -2,3 +2,6 @@
 *.tmp
 .env
 .artifacts/
+.build/
+.bundle/
+dist/

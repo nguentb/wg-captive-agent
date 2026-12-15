@@ -20,7 +20,9 @@ function adminFixture(directory, options = {}) {
   const wgPath = path.join(directory, "exit.conf");
   const agentBin = path.join(directory, "mock-agent");
   fs.writeFileSync(agentBin, "");
-  fs.writeFileSync(configFile, `STATE_DB=${dbPath}\nRELAY_EXIT_CONF=${wgPath}\nRELAY_AMNEZIAWG_CONF=${path.join(directory, "awg.conf")}\nRELAY_REALITY_CONF=${path.join(directory, "reality.json")}\nEXPIRED_FILE=${path.join(directory, "expired.txt")}\nBACKUP_DIR=${path.join(directory, "backup")}\n`);
+  const wgJson = path.join(directory, "wg0.json");
+  fs.writeFileSync(wgJson, JSON.stringify({ server: {}, clients: {} }));
+  fs.writeFileSync(configFile, `STATE_DB=${dbPath}\nWG_EASY_JSON=${wgJson}\nRELAY_EXIT_CONF=${wgPath}\nRELAY_AMNEZIAWG_CONF=${path.join(directory, "awg.conf")}\nRELAY_REALITY_CONF=${path.join(directory, "reality.json")}\nEXPIRED_FILE=${path.join(directory, "expired.txt")}\nBACKUP_DIR=${path.join(directory, "backup")}\n`);
   const oldDb = new DatabaseSync(dbPath);
   oldDb.exec(`CREATE TABLE relay_config(id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, exit_if TEXT NOT NULL DEFAULT 'wg-exit', client_subnet TEXT NOT NULL DEFAULT '10.8.0.0/24', route_table INTEGER NOT NULL DEFAULT 200, exit_conf_path TEXT, exit_conf TEXT, imported_at TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);`);
   oldDb.prepare("INSERT INTO relay_config(id,exit_conf_path,exit_conf) VALUES(1,?,?)").run(wgPath, wg);
@@ -28,16 +30,19 @@ function adminFixture(directory, options = {}) {
   let agentStatus = "tunnel: DOWN\nroute: DISABLED\n";
   const commands = [];
   let statusReads = 0;
+  const failBackupTar = Boolean(options.failBackupTar);
   const childProcess = {
     execFileSync(command, args) {
       if (command === agentBin) { statusReads++; return agentStatus; }
       if (command !== "sqlite3") throw new Error("Unsupported fixture command: " + command);
+      if (process.env.BACKUP_TEST_REAL_SQLITE === "1") return require("node:child_process").execFileSync(command, args, { encoding: "utf8" });
       if (args[0] === "-version") return "3.45.0";
       const json = args[0] === "-json";
       const [file, sql] = json ? args.slice(1) : args;
       const db = new DatabaseSync(file);
       try {
         if (sql.startsWith(".backup")) { db.close(); fs.copyFileSync(file, sql.slice(9, -1).replace(/''/g, "'")); return ""; }
+        if (sql.startsWith(".restore")) { db.close(); fs.copyFileSync(sql.slice(10, -1).replace(/''/g, "'"), file); return ""; }
         if (json) return JSON.stringify(db.prepare(sql).all());
         if (/^\s*(SELECT|PRAGMA)/i.test(sql)) return db.prepare(sql).all().map((row) => Object.values(row).join("|")).join("\n");
         db.exec(sql);
@@ -46,6 +51,7 @@ function adminFixture(directory, options = {}) {
     },
     execFile(command, args, options, callback) {
       commands.push({ command, args });
+      if (command === "tar" && args[0] === "-czf" && failBackupTar) return callback(new Error("Backup tar failed"), "", "");
       if (command === "tar") return require("node:child_process").execFile(command, args, options, callback);
       if (command !== agentBin) return callback(new Error("Unsupported fixture command"), "", "");
       callback(null, "ok", "");

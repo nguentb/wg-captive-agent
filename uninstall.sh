@@ -158,6 +158,7 @@ remove_files() {
   rm -f /etc/systemd/system/wg-captive-blocklog.service
   rm -f /run/wg-captive-agent/blocked-log.enabled
   rm -f /usr/local/bin/wg-captive-install-amneziawg
+  rm -f /usr/local/bin/wg-captive-install-xray
   rm -f /usr/local/sbin/wg-captive-xray
   rm -f /usr/local/bin/wg-captive-xray-install
   rm -f /usr/local/bin/wg-captive-agent
@@ -166,6 +167,8 @@ remove_files() {
   rm -f /usr/local/bin/captive_update
   rm -f /usr/local/bin/wg-captive-ssl-cloudflare
   rm -f /usr/local/bin/captive_ssl_cloudflare
+  rm -f /usr/local/bin/wg-captive-ssl-caddy
+  rm -f /usr/local/bin/captive_ssl_caddy
   rm -f /usr/local/bin/wg-captive-ssl-remove
   rm -f /usr/local/bin/captive_ssl_remove
   rm -rf "$APP_LIB_DIR"
@@ -214,6 +217,9 @@ verify_cleanup() {
 main() {
   require_root
   load_config
+  if [[ -f /etc/wg-captive-caddy.json && -x /usr/local/bin/wg-captive-ssl-remove ]]; then
+    /usr/local/bin/wg-captive-ssl-remove
+  fi
   stop_services
 
   if [[ -x "$AGENT_BIN" ]]; then

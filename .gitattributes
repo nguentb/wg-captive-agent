@@ -1,5 +1,9 @@
-* text=auto eol=lf
+# Preserve the supplied website and upstream vendor files byte-for-byte.
+webfake/** -text -whitespace
+vendor/** -text -whitespace
+.gitattributes text eol=lf
+
+# Installers and service entrypoints must work after a Windows checkout.
 *.sh text eol=lf
-*.service text eol=lf
-*.js text eol=lf
-*.md text eol=lf
+bin/wg-captive-* text eol=lf
+scripts/wg-captive-* text eol=lf

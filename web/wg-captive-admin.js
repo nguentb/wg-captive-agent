@@ -544,17 +544,19 @@ function valuesFromObjectOrArray(value) {
   return [];
 }
 
-function readWgEasyJson(config) {
+function readWgEasyJson(config, strict = false) {
   const file = wgEasyFilePath(config);
   if (wgEasyContainer(config)) {
     try {
       return execFileSync("docker", ["exec", wgEasyContainer(config), "cat", wgEasyContainerJson(config)], { encoding: "utf8", timeout: 5000 });
     } catch {
+      if (strict) throw new Error("Cannot read wg-easy data from its configured container; backup cancelled");
       if (fs.existsSync(file)) return fs.readFileSync(file, "utf8");
       return "";
     }
   }
   if (fs.existsSync(file)) return fs.readFileSync(file, "utf8");
+  if (strict) throw new Error("Cannot read wg-easy JSON file; backup cancelled");
   return "";
 }
 
@@ -723,39 +725,48 @@ function timestamp() {
 }
 
 async function createBackup(config, sendTelegram = true) {
+  const wg0Content = readWgEasyJson(config, true);
+  try {
+    const data = JSON.parse(wg0Content);
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error();
+  } catch { throw new Error("Invalid wg-easy JSON data; backup cancelled"); }
   const backupDir = backupDirPath(config);
   fs.mkdirSync(backupDir, { recursive: true });
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "wg-captive-backup-"));
-  const state = blockedState(config);
-  const blocked = [...state.blocked].sort(compareIp);
-  const disabled = [...state.disabled].sort(compareIp);
-  const expiredUsers = [...state.expired].sort(compareIp);
-  const backupName = `wg-captive-${config.SERVER_NAME || os.hostname()}-${timestamp()}.tar.gz`.replace(/[^A-Za-z0-9_.-]/g, "_");
+  let metadata;
+  const backupName = `wg-captive-${config.SERVER_NAME || os.hostname()}-${timestamp()}-${crypto.randomBytes(4).toString("hex")}.tar.gz`.replace(/[^A-Za-z0-9_.-]/g, "_");
   const backupPath = path.join(backupDir, backupName);
+  try {
+    const state = blockedState(config);
+    const blocked = [...state.blocked].sort(compareIp);
+    const disabled = [...state.disabled].sort(compareIp);
+    const expiredUsers = [...state.expired].sort(compareIp);
+    fs.writeFileSync(path.join(workDir, "wg0.json"), wg0Content, { mode: 0o600 });
+    const dbPath = stateDbPath(config);
+    const dbBackupName = "state-db";
+    if (fs.existsSync(dbPath)) execFileSync("sqlite3", [dbPath, `.backup '${path.join(workDir, dbBackupName).replace(/'/g, "''")}'`], { timeout: 5000 });
+    metadata = {
+      server_name: config.SERVER_NAME || os.hostname(),
+      server_ip: config.SERVER_PUBLIC_IP || "",
+      backup_time: new Date().toISOString(),
+      blocked_users: blocked.length,
+      disabled_users: disabled.length,
+      expired_users: expiredUsers.length,
+      wg_easy_json: wgEasyFilePath(config),
+      expired_file: expiredFilePath(config),
+      state_db: stateDbPath(config),
+    };
+    fs.writeFileSync(path.join(workDir, "metadata"), `${JSON.stringify(metadata, null, 2)}\n`);
 
-  const wg0Content = readWgEasyJson(config);
-  fs.writeFileSync(path.join(workDir, "wg0.json"), wg0Content || "{}\n");
-  const dbPath = stateDbPath(config);
-  const dbBackupName = "state-db";
-  if (fs.existsSync(dbPath)) execFileSync("sqlite3", [dbPath, `.backup '${path.join(workDir, dbBackupName).replace(/'/g, "''")}'`], { timeout: 5000 });
-  const metadata = {
-    server_name: config.SERVER_NAME || os.hostname(),
-    server_ip: config.SERVER_PUBLIC_IP || "",
-    backup_time: new Date().toISOString(),
-    blocked_users: blocked.length,
-    disabled_users: disabled.length,
-    expired_users: expiredUsers.length,
-    wg_easy_json: wgEasyFilePath(config),
-    expired_file: expiredFilePath(config),
-    state_db: stateDbPath(config),
-  };
-  fs.writeFileSync(path.join(workDir, "metadata"), `${JSON.stringify(metadata, null, 2)}\n`);
-
-  const backupFiles = ["metadata", "wg0.json"];
-  if (fs.existsSync(path.join(workDir, "state-db"))) backupFiles.push("state-db");
-  await execFilePromise("tar", ["-czf", backupPath, "-C", workDir, ...backupFiles]);
-  fs.chmodSync(backupPath, 0o600);
-  fs.rmSync(workDir, { recursive: true, force: true });
+    const backupFiles = ["metadata", "wg0.json"];
+    if (fs.existsSync(path.join(workDir, "state-db"))) backupFiles.push("state-db");
+    fs.closeSync(fs.openSync(backupPath, "wx", 0o600));
+    await execFilePromise("tar", ["-czf", backupPath, "-C", workDir, ...backupFiles]);
+    fs.chmodSync(backupPath, 0o600);
+  } catch (error) {
+    fs.rmSync(backupPath, { force: true });
+    throw error;
+  } finally { fs.rmSync(workDir, { recursive: true, force: true }); }
 
   let telegram = { ok: false, skipped: true };
   if (sendTelegram && config.TELEGRAM_BACKUP_ENABLED !== "0") {
@@ -800,32 +811,45 @@ function sendTelegramBackup(config, filePath, metadata) {
 async function restoreBackup(config, archiveBuffer) {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "wg-captive-restore-"));
   const archive = path.join(workDir, "restore.tar.gz");
-  fs.writeFileSync(archive, archiveBuffer);
-  await execFilePromise("tar", ["-xzf", archive, "-C", workDir]);
-  const wg0File = path.join(workDir, "wg0.json");
-  const stateDbFile = path.join(workDir, "state-db");
-  if (!fs.existsSync(stateDbFile)) throw new Error("Backup does not contain SQLite state-db");
-  if (fs.existsSync(AGENT_BIN)) await runRelayAction("relay-disable");
-  const dbPath = stateDbPath(config);
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  fs.copyFileSync(stateDbFile, dbPath);
-  fs.chmodSync(dbPath, 0o600);
-  dbInitPath = "";
-  initDb(config);
-  const restoredConfig = loadConfig();
-  const relay = dbRelayFull(restoredConfig);
-  for (const protocol of ["wireguard", "amneziawg", "reality"]) {
-    const content = relay?.[protocol === "wireguard" ? "exit_conf" : `${protocol}_conf`];
-    const file = relayConfPath(restoredConfig, protocol);
-    if (content) saveRelayConfigFile(restoredConfig, content, protocol);
-    else if (fs.existsSync(file)) fs.unlinkSync(file);
-  }
-  blockedState(config);
-  const restored = { state_db: true, wg0_json_present: fs.existsSync(wg0File), wg0_json_restored: false };
-  fs.rmSync(workDir, { recursive: true, force: true });
-  const sync = await queueAgentSync();
-  const relayResult = relay?.enabled ? await runRelayAction("relay-enable") : null;
-  return { ...restored, sync, relay: relayResult };
+  try {
+    fs.writeFileSync(archive, archiveBuffer, { mode: 0o600 });
+    await execFilePromise("tar", ["-xzf", archive, "-C", workDir]);
+    const wg0File = path.join(workDir, "wg0.json");
+    const stateDbFile = path.join(workDir, "state-db");
+    if (!fs.existsSync(stateDbFile)) throw new Error("Backup does not contain SQLite state-db");
+    if (!fs.lstatSync(stateDbFile).isFile()) throw new Error("Backup state-db must be a regular file");
+    const candidate = { ...config, STATE_DB: stateDbFile };
+    const previousInitPath = dbInitPath;
+    try {
+      if (sqliteRaw(candidate, "PRAGMA quick_check;").trim() !== "ok") throw new Error("Backup database integrity check failed");
+      const tables = new Set(sqliteRows(candidate, "SELECT name FROM sqlite_master WHERE type='table'").map(row => row.name));
+      if (!["client_state", "node_config", "relay_config"].every(name => tables.has(name))) throw new Error("Backup does not contain a captive state database");
+      // Check migrations on the temporary candidate, never on the running database.
+      dbInitPath = "";
+      initDb(candidate);
+    } finally { dbInitPath = previousInitPath; }
+    if (fs.existsSync(AGENT_BIN)) await runRelayAction("relay-disable");
+    const dbPath = stateDbPath(config);
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    // SQLite's restore transaction also handles WAL and avoids a partial file copy.
+    execFileSync("sqlite3", [dbPath, `.restore '${stateDbFile.replace(/'/g, "''")}'`], { timeout: 10000 });
+    fs.chmodSync(dbPath, 0o600);
+    dbInitPath = "";
+    initDb(config);
+    const restoredConfig = loadConfig();
+    const relay = dbRelayFull(restoredConfig);
+    for (const protocol of ["wireguard", "amneziawg", "reality"]) {
+      const content = relay?.[protocol === "wireguard" ? "exit_conf" : `${protocol}_conf`];
+      const file = relayConfPath(restoredConfig, protocol);
+      if (content) saveRelayConfigFile(restoredConfig, content, protocol);
+      else if (fs.existsSync(file)) fs.unlinkSync(file);
+    }
+    blockedState(config);
+    const restored = { state_db: true, wg0_json_present: fs.existsSync(wg0File), wg0_json_restored: false };
+    const sync = await queueAgentSync();
+    const relayResult = relay?.enabled ? await runRelayAction("relay-enable") : null;
+    return { ...restored, sync, relay: relayResult };
+  } finally { fs.rmSync(workDir, { recursive: true, force: true }); }
 }
 function normalizeWireGuardConfig(content) {
   let text = content.toString("utf8").trim();
@@ -930,6 +954,14 @@ function relayHistorySummary(config, protocol = config.RELAY_PROTOCOL || "wiregu
   } catch { return { available: false, supported: true, error: true, protocol }; }
 }
 
+function relayProtocols(config) {
+  return config.RELAY_AWG_ENABLED === "0" ? ["wireguard", "reality"] : ["wireguard", "amneziawg", "reality"];
+}
+
+function requireRelayProtocol(config, protocol) {
+  if (!relayProtocols(config).includes(protocol)) throw new Error("Install relay AWG using installer option 2 first");
+}
+
 function relayStatus(config) {
   const relay = dbRelayFull(config);
   const protocol = relayProtocol(relay?.protocol || "wireguard");
@@ -958,15 +990,17 @@ function relayStatus(config) {
   const tunnelUp = /^tunnel:\s*UP/im.test(status);
   const routeEnabled = /^route:\s*ENABLED/im.test(status);
   const tunnelRunning = tunnelUp || /^(?:amneziawg|reality)_service:\s*(active|activating|deactivating)\b/im.test(status);
-  return { ...profiles[protocol], protocol, profiles, enabled: routeEnabled, route_enabled: routeEnabled, route_requested: /^route_requested:\s*yes/im.test(status), tunnel_up: tunnelUp, tunnel_running: tunnelRunning, status,
+  return { ...profiles[protocol], protocol, profiles, available_protocols: relayProtocols(config), enabled: routeEnabled, route_enabled: routeEnabled, route_requested: /^route_requested:\s*yes/im.test(status), tunnel_up: tunnelUp, tunnel_running: tunnelRunning, status,
     runtime: relayRuntime(status), health: readWatchdogHealth(config), history: relayHistorySummary(config, protocol) };
 }
 
 function runRelayAction(action, protocol) {
   const allowed = new Set(["relay-enable", "relay-disable", "relay-delete-config", "relay-tunnel-up", "relay-tunnel-down", "relay-restart", "relay-on", "relay-off", "relay-restore", "relay-select", "relay-reality-test"]);
   if (!allowed.has(action)) throw new Error("Invalid relay action");
+  const config = loadConfig();
+  if (!["relay-select", "relay-disable", "relay-tunnel-down", "relay-off", "relay-delete-config"].includes(action)) requireRelayProtocol(config, config.RELAY_PROTOCOL || "wireguard");
   const args = [action];
-  if (action === "relay-select") args.push(relayProtocol(protocol));
+  if (action === "relay-select") { requireRelayProtocol(config, relayProtocol(protocol)); args.push(protocol); }
   return execFilePromise(AGENT_BIN, args, { timeout: 45000 });
 }
 
@@ -986,6 +1020,7 @@ async function applyRelayEnabled(enabled) {
 
 async function importRelayConf(config, content, protocol = "wireguard") {
   relayProtocol(protocol);
+  requireRelayProtocol(config, protocol);
   const current = relayStatus(config);
   if (current.protocol === protocol && (current.tunnel_running || current.route_enabled || current.route_requested)) throw new Error("Stop this tunnel and route before replacing its config");
   const text = protocol === "reality" ? normalizeRealityConfig(content) : protocol === "amneziawg" ? normalizeAmneziaConfig(content) : normalizeWireGuardConfig(content);
@@ -1084,7 +1119,7 @@ function relayPanel() {
   return `<section id="relayTab" class="settings hidden">
 <style>.relay-protocols{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:18px;padding-bottom:8px}.relay-protocols button{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);padding:10px 16px;font:inherit;font-weight:750;cursor:pointer}.relay-protocols button.active{border-color:#20c76a;color:#f8fafc}.relay-profile-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}.relay-profile-head strong{font-size:18px}.relay-profile-head span{color:var(--muted);font-size:13px}.relay-profile-meta{display:grid;gap:5px}.relay-select-btn{max-width:100%;white-space:normal}.relay-import{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.relay-import input{min-width:0;max-width:100%;flex:1 1 200px}.relay-import button{flex:0 0 auto}.relay-status-grid pre{overflow-wrap:anywhere}button:disabled{opacity:.5;cursor:not-allowed}@media(max-width:500px){.relay-op-row{flex-wrap:wrap;gap:12px}.relay-op-actions{margin-left:auto}.relay-protocols button{padding:10px}.relay-import button{flex:1 1 auto}}</style>
 <div class="relay-toolbar"><div class="relay-overview"><div class="relay-overview-copy"><h1>Relay</h1><p id="relayActiveLabel" role="status"></p></div><div class="relay-master-control"><label class="switch relay-master-switch" title="Toggle relay"><input type="checkbox" id="RELAY_MASTER" aria-label="Toggle relay routing"><span class="slider"></span></label></div></div>
-<div class="relay-protocols" role="tablist" aria-label="Tunnel protocol"><button type="button" role="tab" data-relay-protocol="wireguard">WireGuard UDP</button><button type="button" role="tab" data-relay-protocol="amneziawg">AmneziaWG UDP</button><button type="button" role="tab" data-relay-protocol="reality">Xray REALITY</button></div>
+<div class="relay-protocols" role="tablist" aria-label="Tunnel protocol"><button type="button" role="tab" data-relay-protocol="wireguard">WireGuard UDP</button><button type="button" role="tab" data-relay-protocol="amneziawg" hidden>AmneziaWG UDP</button><button type="button" role="tab" data-relay-protocol="reality">Xray REALITY</button></div>
 </div>
 <div class="relay-config-surface">
 <div class="relay-profile-head"><div class="relay-profile-meta"><strong id="relayProfileTitle"></strong><span id="relayProfileState"></span></div><button type="button" id="relaySelectBtn" class="ghost relay-select-btn">Use this tunnel</button></div>
@@ -1420,7 +1455,10 @@ function renderRelayActiveLabel(relay){const view=relayHealthView(relay);const r
 let relayView='';let relayBusy=false;let realityEditing=false;
 function renderRelay(){
   const busy=relayBusy;
-  const relay=state.relay||{};const selected=relay.protocol||'wireguard';const running=relay.tunnel_running||relay.tunnel_up;if(!relayView)relayView=selected;
+  const relay=state.relay||{};const selected=relay.protocol||'wireguard';const running=relay.tunnel_running||relay.tunnel_up;
+  const protocols=relay.available_protocols||(state.config?.RELAY_AWG_ENABLED==='0'?['wireguard','reality']:['wireguard','amneziawg','reality']);
+  if(!relayView||!protocols.includes(relayView))relayView=protocols.includes(selected)?selected:'wireguard';
+  document.querySelectorAll('[data-relay-protocol]').forEach(btn=>{btn.hidden=!protocols.includes(btn.dataset.relayProtocol)});
   const names=relayNames;const profile=relay.profiles?.[relayView]||{};const current=relayView===selected;const name=names[relayView];
   const isReality=relayView==='reality';
   $('relayFilePanel').classList.toggle('hidden',isReality);
