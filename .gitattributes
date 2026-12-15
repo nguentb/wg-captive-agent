@@ -1,3 +1,9 @@
+# Keep existing repository defaults; supplied/vendor assets below are exceptions.
+* text=auto eol=lf
+*.service text eol=lf
+*.js text eol=lf
+*.md text eol=lf
+
 # Preserve the supplied website and upstream vendor files byte-for-byte.
 webfake/** -text -whitespace
 vendor/** -text -whitespace
