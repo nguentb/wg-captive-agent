@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 run_action() {
   case "$1" in
@@ -28,6 +28,9 @@ run_action() {
 
 main() {
   [[ $EUID == 0 ]] || { echo 'Run with sudo' >&2; return 1; }
+  local cached
+  cached="$(bash "$root/scripts/cache-installer.sh")" || return 1
+  if [[ $cached != "$root" ]]; then exec bash "$cached/scripts/install-menu.sh" "$@"; fi
   if [[ ${1:-} == --action && $# == 2 ]]; then run_action "$2"; return; fi
   if [[ ${1:-} == --help && $# == 1 ]]; then
     echo 'Usage: install-menu.sh [--action install|awg|update|update-script|exit]'; return

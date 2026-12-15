@@ -50,6 +50,7 @@ jobs:
           docker buildx build --platform linux/${{ matrix.arch }} --load --tag "$WG_LOCAL_IMAGE" --label "org.opencontainers.image.revision=$WG_SOURCE_COMMIT" --label org.opencontainers.image.licenses=CC-BY-NC-SA-4.0 .build/wg
           docker pull --platform linux/${{ matrix.arch }} "$CADDY_IMAGE"
           docker run --rm --entrypoint bash --mount "type=bind,source=$PWD,target=/src,readonly" "$WG_LOCAL_IMAGE" /src/tests/caddy-ssl.test.sh
+          docker run --rm --entrypoint bash --mount "type=bind,source=$PWD,target=/src,readonly" "$WG_LOCAL_IMAGE" /src/tests/installer-cache.test.sh
           docker run --rm --entrypoint bash --mount "type=bind,source=$PWD,target=/src,readonly" "$WG_LOCAL_IMAGE" /src/tests/xray-install.test.sh
       - name: Verify native WireGuard and Caddy proxy
         if: matrix.arch == 'amd64'

@@ -50,6 +50,18 @@ Menu doc terminal nen van nhap duoc khi dung `curl | sudo bash`. Tai/cai loi
 se bao loi; muc 4 tai loi giu menu cu, khong chuyen sang ban chua xac minh.
 Bootstrap co the cai curl/tar/CA certificate neu thieu, truoc khi hien menu.
 
+Sau lan mo menu dau tien, goi bo cai duoc giu tai `/opt/wg-captive-installer`.
+Mo lai ngay, khong tai lai goi hay can ket noi mang:
+
+```bash
+sudo wgcaptive
+```
+
+Muc 4 tai va luu phien ban menu moi; muc 0 khong cai dich vu nhung van giu
+menu/lenh mo nhanh. Cac phien ban cache cu duoc giu, khong tu xoa khi menu cu
+co the van dang dung. Lenh nay doc lap voi agent; go agent khong go cache/menu.
+Server cai bang ban cu chua co lenh nay can mo bo cai moi mot lan de dang ky.
+
 **Can co GitHub Release da publish** de dung lenh tai goi. Push source len `main`
 khong tu tao hay thay archive. Ban mac dinh nam trong `scripts/bundle.env` va
 `scripts/install-remote.sh` (`relay-bundle-v1`); muc 4 dung latest published release
