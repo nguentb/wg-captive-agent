@@ -47,7 +47,7 @@ command -v docker >/dev/null || die 'Docker is required for managed Caddy; insta
 docker compose version >/dev/null || die 'Docker Compose v2 is required'
 if [[ -f $stack/compose.yml ]]; then
   grep -qF '/etc/caddy/admin/*.caddy' "$stack/Caddyfile" || die 'Existing Caddyfile is not managed by this tool; no files replaced'
-  if grep -q '^name: wg-captive-relay' "$stack/compose.yml"; then
+  if grep -qE '^name: wg-captive-(relay|existing)$' "$stack/compose.yml"; then
     [[ $public_port != 80 && $public_port != 443 && $public_port != 51821 && $public_port != 51825 ]] || die 'Ports 80/443 belong to webfake; 51821/51825 belong to WG. Choose a separate admin port'
     [[ $upstream_port != 51821 && $upstream_port != 51825 ]] || die 'Admin backend cannot use a WG panel port'
   fi

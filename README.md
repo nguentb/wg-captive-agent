@@ -32,22 +32,24 @@ Bootstrap tai archive dung kien truc, kiem tra SHA-256, giai nen roi mo menu:
 
 ```text
 1. Cai dat WG + webfake + captive agent (khong AWG)
-2. Cai dat relay AWG
-3. Update captive agent
-4. Update script
+2. Cai agent + web tren server da co wg-easy
+3. Cai dat relay AWG
+4. Update captive agent
+5. Update script
 0. Thoat
 ```
 
 | Muc | Thuc hien |
 | --- | --- |
 | 1 | Cai wg-easy, webfake, agent, Xray Core va Caddy; khong cai module/tools AWG |
-| 2 | Chi cai AWG tren relay da co agent; thanh cong moi bat AWG trong UI |
-| 3 | Update agent tu source trong goi vua tai; khong cai lai WG/webfake/Caddy hay dependency AWG |
-| 4 | Tai, xac minh va mo menu bo cai moi nhat; khong update agent/restart dich vu |
+| 2 | Cai agent, Xray Core, webfake va Caddy tren wg-easy v14 da chay; khong tao lai WG/container/peers |
+| 3 | Chi cai AWG tren relay da co agent; thanh cong moi bat AWG trong UI |
+| 4 | Update agent tu source trong goi vua tai; khong cai lai WG/webfake/Caddy hay dependency AWG |
+| 5 | Tai, xac minh va mo menu bo cai moi nhat; khong update agent/restart dich vu |
 | 0 | Thoat; khong cai dich vu |
 
 Menu doc terminal nen van nhap duoc khi dung `curl | sudo bash`. Tai/cai loi
-se bao loi; muc 4 tai loi giu menu cu, khong chuyen sang ban chua xac minh.
+se bao loi; muc 5 tai loi giu menu cu, khong chuyen sang ban chua xac minh.
 Bootstrap co the cai curl/tar/CA certificate neu thieu, truoc khi hien menu.
 
 Sau lan mo menu dau tien, goi bo cai duoc giu tai `/opt/wg-captive-installer`.
@@ -57,14 +59,14 @@ Mo lai ngay, khong tai lai goi hay can ket noi mang:
 sudo wgcaptive
 ```
 
-Muc 4 tai va luu phien ban menu moi; muc 0 khong cai dich vu nhung van giu
+Muc 5 tai va luu phien ban menu moi; muc 0 khong cai dich vu nhung van giu
 menu/lenh mo nhanh. Cac phien ban cache cu duoc giu, khong tu xoa khi menu cu
 co the van dang dung. Lenh nay doc lap voi agent; go agent khong go cache/menu.
 Server cai bang ban cu chua co lenh nay can mo bo cai moi mot lan de dang ky.
 
 **Can co GitHub Release da publish** de dung lenh tai goi. Push source len `main`
 khong tu tao hay thay archive. Ban mac dinh nam trong `scripts/bundle.env` va
-`scripts/install-remote.sh` (`relay-bundle-v1`); muc 4 dung latest published release
+`scripts/install-remote.sh` (`relay-bundle-v1`); muc 5 dung latest published release
 neu khong chi dinh `WG_CAPTIVE_RELEASE`. Khong can chay workflow release de update
 agent tu branch main bang lenh o muc Cap Nhat ben duoi.
 
@@ -160,7 +162,7 @@ Day la env **agent**, khac env wg-easy:
 | `REDIRECT_TOKEN_CLEANUP_TIMES` | `03:20,15:20` |
 | `AUTO_BACKUP_ENABLED` / `AUTO_BACKUP_TIMES` | `0` / `02:00` |
 | `TELEGRAM_BACKUP_ENABLED` / `BACKUP_DELIVERY` | `1` / `direct`; can credential de gui |
-| `RELAY_AWG_ENABLED` | `0` tren ban cai moi; muc 2 bat sau khi cai AWG thanh cong |
+| `RELAY_AWG_ENABLED` | `0` tren ban cai moi; muc 3 bat sau khi cai AWG thanh cong |
 
 Lich expiry, backup va cleanup token chay trong admin service, theo timezone cua
 server. Can giu service chay; khong phu thuoc viec co mo trinh duyet hay khong.
@@ -192,14 +194,14 @@ ghi de profile dang dung. Xoa profile dang chay bi tu choi.
 | --- | --- | --- | --- |
 | WireGuard | `.conf` cua exit | `wg-exit` | WireGuard/tools |
 | Xray REALITY | link `vless://` tu exit | `xray-exit` | Xray Core co TUN |
-| AmneziaWG | `.conf` cua exit | `awg-exit` | Cai rieng bang muc 2 |
+| AmneziaWG | `.conf` cua exit | `awg-exit` | Cai rieng bang muc 3 |
 
 Rule relay dung subnet client va fwmark/bang 200 trong network namespace cua
 wg-easy. Client bi khoa va traffic DNS/DoT duoc tach khoi luong relay. Import
 profile khong cho chay hook shell tu file cau hinh. Khong cam ket ICMP/IPv6 qua
 Xray: Test TCP egress chi thu HTTPS qua SOCKS, khong chung minh toan bo TUN path.
 
-Xray Core duoc kiem tra/cai trong muc 1 va 3, truoc khi thay file agent hay dung
+Xray Core duoc kiem tra/cai trong muc 1, 2 va 4, truoc khi thay file agent hay dung
 service. Core tuong thich duoc giu; core khong tuong thich dang chay khong bi tu
 thay. ZIP chinh thuc duoc pin version/SHA-256 theo amd64/arm64 trong
 `scripts/xray-core.env`. Goi release kem ZIP; source checkout tai ZIP tu upstream.
@@ -210,7 +212,7 @@ sudo wg-captive-agent relay-status
 ```
 
 Huong dan profile va exit Xray: [docs/xray-reality.md](docs/xray-reality.md).
-Muc 2 chi cai AWG tren relay, khong tao exit, khong bat tunnel/route. Co the chon
+Muc 3 chi cai AWG tren relay, khong tao exit, khong bat tunnel/route. Co the chon
 userspace backend voi `WG_CAPTIVE_AWG_MODE=go` khi chay menu. OpenVPN khong con
 la transport duoc ho tro; code migration chi don transport cu va giu profile.
 
@@ -267,7 +269,7 @@ hinh bot/chat ID rieng. Repo portal: [wg-captive-portal](https://github.com/ngue
 
 ## Cap Nhat
 
-Muc 3 update agent tu **ban bundle vua tai**. De lay source moi nhat tu main ma
+Muc 4 update agent tu **ban bundle vua tai**. De lay source moi nhat tu main ma
 khong cho release bundle:
 
 ```bash
@@ -276,12 +278,25 @@ sudo wg-captive-update
 
 Updater giu env/DB va peers, khong cai dependency AWG. No restart agent/admin/
 redirect va cac service AWG/Xray dang active, sau do thu restore relay. Co the
-gian doan tunnel dang dung; nen chon thoi diem bao tri. Khong dung muc 4 de thay
-cho muc 3: muc 4 chi mo bo cai moi, chua trien khai agent moi len server.
+gian doan tunnel dang dung; nen chon thoi diem bao tri. Khong dung muc 5 de thay
+cho muc 4: muc 5 chi mo bo cai moi, chua trien khai agent moi len server.
 
 ### Agent Tren wg-easy Da Co
 
-Khong dung muc 1 de tiep quan container ngoai stack. Co the clone source va cai
+Dung **muc 2** cho Ubuntu 24.04 da co wg-easy v14 dang chay tren Docker bridge.
+Nhap ten container (mac dinh `wg-easy`), domain/email SSL va portal URL.
+Bo cai doc subnet IPv4 /24 truc tiep tu `wg0`, doc gateway Docker va kiem tra
+du lieu v14. Khong doi mat khau, volume/peers, UDP port hay binding panel cua WG.
+Khong cai module AWG va khong dung/tao lai container WG.
+
+Stack web rieng tai `/opt/wg-captive-existing`: webfake `https://DOMAIN/`,
+captive admin `https://DOMAIN:51822`. Panel wg-easy van giu URL/HTTP/HTTPS hien co,
+khong tu dong duoc boc SSL o muc 2. Caddy can cong 80/443 trong; nginx/SSL cu
+phai duoc go hoac di chuyen thu cong truoc. Container host-network, nhieu gateway
+khac nhau hoac khong co IPv4 /24 can cau hinh agent thu cong. Container thuoc
+stack full thi dung muc 1, khong dung muc 2 de tao them Caddy.
+
+Khong dung muc 1 de tiep quan container ngoai stack. Neu can cai thu cong, clone source va cai
 rieng agent, giu nguyen wg-easy/web hien co:
 
 ```bash

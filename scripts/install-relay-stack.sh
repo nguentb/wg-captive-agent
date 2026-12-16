@@ -84,6 +84,7 @@ if [[ -t 0 ]]; then
   read -r -p 'Captive portal URL (Enter keeps existing): ' CAPTIVE_PORTAL_URL
 else CAPTIVE_PORTAL_URL=; fi
 export CAPTIVE_PORTAL_URL
+export CAPTIVE_WG_CONTAINER=wg-easy
 timeout 15 node "$root/scripts/configure-relay-stack.js" agent
 systemctl enable --now wg-captive-agent wg-captive-redirect
 systemctl enable wg-captive-admin

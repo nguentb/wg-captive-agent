@@ -67,7 +67,9 @@ async function configureAgent(env, configFile = "/etc/wg-captive-agent.env") {
     const hasNode = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='node_config'").get();
     const nodeConfig = hasNode ? Object.fromEntries(db.prepare("SELECT key,value FROM node_config").all().map(row => [row.key, row.value])) : {};
     const desiredSubnet = subnet(env.WG_DEFAULT_ADDRESS);
-    const patch = { WG_EASY_CONTAINER: "wg-easy", WG_EASY_CONTAINER_JSON: "/etc/wireguard/wg0.json", WG_EASY_CONTAINER_CONF: "/etc/wireguard/wg0.conf",
+    const container = env.CAPTIVE_WG_CONTAINER || "wg-easy";
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(container)) throw new Error("Invalid WG container name");
+    const patch = { WG_EASY_CONTAINER: container, WG_EASY_CONTAINER_JSON: "/etc/wireguard/wg0.json", WG_EASY_CONTAINER_CONF: "/etc/wireguard/wg0.conf",
       RELAY_CLIENT_SUBNET: desiredSubnet, DOCKER_DNS_IP: env.CAPTIVE_DOCKER_GATEWAY,
       RELAY_AWG_ENABLED: String(nodeConfig.RELAY_AWG_ENABLED ?? current.RELAY_AWG_ENABLED ?? "0") };
     if (!/^[01]$/.test(patch.RELAY_AWG_ENABLED)) throw new Error("Invalid existing AWG capability flag");

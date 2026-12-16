@@ -51,6 +51,7 @@ jobs:
           docker pull --platform linux/${{ matrix.arch }} "$CADDY_IMAGE"
           docker run --rm --entrypoint bash --mount "type=bind,source=$PWD,target=/src,readonly" "$WG_LOCAL_IMAGE" /src/tests/caddy-ssl.test.sh
           docker run --rm --entrypoint bash --mount "type=bind,source=$PWD,target=/src,readonly" "$WG_LOCAL_IMAGE" /src/tests/installer-cache.test.sh
+          docker run --rm --entrypoint bash --mount "type=bind,source=$PWD,target=/src,readonly" "$WG_LOCAL_IMAGE" /src/tests/existing-wg-install.test.sh
           docker run --rm --entrypoint bash --mount "type=bind,source=$PWD,target=/src,readonly" "$WG_LOCAL_IMAGE" /src/tests/xray-install.test.sh
       - name: Verify native WireGuard and Caddy proxy
         if: matrix.arch == 'amd64'

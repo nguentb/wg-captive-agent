@@ -64,6 +64,13 @@ test("stack integration retains portal, captive client states, secrets and backu
   assert.equal(db.prepare("SELECT value FROM node_config WHERE key='AUTO_BACKUP_ENABLED'").get().value,"1");
 });
 
+test("existing-WG integration retains the selected container instead of hardcoding wg-easy", async t => {
+  const {file}=fixture(t);
+  const patch=await configureAgent({...env,CAPTIVE_WG_CONTAINER:'my-wg'},file);
+  assert.equal(patch.WG_EASY_CONTAINER,'my-wg');
+  assert.equal(parseEnv(fs.readFileSync(file,'utf8')).WG_EASY_CONTAINER,'my-wg');
+});
+
 test("invalid portal or gateway cannot rewrite captive configuration", async t => {
   const {file}=fixture(t), before=fs.readFileSync(file,"utf8");
   for(const patch of [{CAPTIVE_DOCKER_GATEWAY:"bad"},{CAPTIVE_PORTAL_URL:"javascript:alert(1)"},{CAPTIVE_PORTAL_URL:"https://user:pass@1.1.1.1"}]) {

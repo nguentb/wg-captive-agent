@@ -959,7 +959,7 @@ function relayProtocols(config) {
 }
 
 function requireRelayProtocol(config, protocol) {
-  if (!relayProtocols(config).includes(protocol)) throw new Error("Install relay AWG using installer option 2 first");
+  if (!relayProtocols(config).includes(protocol)) throw new Error("Install relay AWG using installer option 3 first");
 }
 
 function relayStatus(config) {

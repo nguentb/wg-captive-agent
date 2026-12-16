@@ -15,7 +15,7 @@ test("Xray is installed before service changes, not by AWG-only menu",()=>{
   assert.ok(install.indexOf('bash scripts/install-xray-core.sh')<install.indexOf('systemctl stop'));
   assert.ok(install.includes('web/xray-preflight.js'));
   const menu=fs.readFileSync(path.join(root,"scripts/install-menu.sh"),"utf8");
-  const awg=menu.slice(menu.indexOf('2|awg)'),menu.indexOf('3|update)'));
+  const awg=menu.slice(menu.indexOf('3|awg)'),menu.indexOf('4|update)'));
   assert.equal(awg.includes('install-xray-core'),false);
   const packageScript=fs.readFileSync(path.join(root,"scripts/package-relay.sh"),"utf8");
   assert.ok(packageScript.includes('fetch-xray-core.sh'));

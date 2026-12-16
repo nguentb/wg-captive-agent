@@ -29,4 +29,13 @@ rm "$RELAY_IMAGES_TEST_LOG.loaded"
 echo tampered >> "$work/.bundle/images.tar.gz"
 if bash "$work/scripts/prepare-relay-images.sh"; then echo 'Bad checksum accepted' >&2; exit 1; fi
 [[ $(cat "$RELAY_IMAGES_TEST_LOG") == load ]]
+docker() {
+  if [[ $1 == info ]]; then echo amd64
+  elif [[ $1 == image && $2 == inspect && $5 == caddy:* ]]; then echo amd64
+  else echo "Caddy-only mode accessed WG: $*" >&2; return 99; fi
+}
+export -f docker
+bash "$work/scripts/prepare-relay-images.sh" --caddy-only
+[[ $(cat "$RELAY_IMAGES_TEST_LOG") == load ]]
+
 echo 'Relay images: offline load, reuse, architecture and integrity passed'
